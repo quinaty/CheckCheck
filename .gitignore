@@ -1,0 +1,15 @@
+# 依赖
+node_modules/
+
+# Electron 运行时数据（缓存、Local Storage 等）
+.appdata/
+
+# 开发调试遗留
+*.log
+_tg.js
+.screenshots/
+.trae-html-share-packages/
+
+# 系统文件
+Thumbs.db
+Desktop.ini
