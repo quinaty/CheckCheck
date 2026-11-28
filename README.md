@@ -27,9 +27,12 @@
 
 ### 方式一：安装包（推荐）
 
-1. 下载 `CheckCheck-1.0.0-Setup.exe`
+1. 从 [Releases](https://github.com/quinaty/CheckCheck/releases/latest) 下载
+   [CheckCheck-1.0.0-Setup.exe](https://github.com/quinaty/CheckCheck/releases/download/v1.0.0/CheckCheck-1.0.0-Setup.exe)
 2. 双击安装，可选择安装目录
 3. 从桌面快捷方式或开始菜单启动 CheckCheck
+
+> 安装包未做代码签名，首次运行若被 Windows SmartScreen 拦截，点「更多信息 → 仍要运行」即可。
 
 ### 方式二：从源码运行
 
