@@ -13,3 +13,6 @@ _tg.js
 # 系统文件
 Thumbs.db
 Desktop.ini
+
+# 打包输出（安装包体积大，通过 GitHub Releases 分发）
+release/
