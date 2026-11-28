@@ -67,7 +67,7 @@ export default function SetupScreen({ onDone }) {
   return (
     <div className="auth-screen">
       <div className="auth-card">
-        <h1>MediaTag Manager</h1>
+        <h1>CheckCheck</h1>
         <div className="subtitle">首次使用，请设置主密码与媒体库目录</div>
 
         <div className="field">

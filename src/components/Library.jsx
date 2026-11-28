@@ -204,7 +204,7 @@ export default function Library() {
   return (
     <div className="app">
       <div className="topbar">
-        <div className="title">MediaTag Manager</div>
+        <div className="title">CheckCheck</div>
         <button className="ghost" onClick={() => fileInputRef.current?.click()}>
           + 导入文件
         </button>

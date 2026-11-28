@@ -1,7 +1,8 @@
 {
-  "name": "media-tag-manager",
+  "name": "checkcheck",
   "version": "1.0.0",
-  "description": "Encrypted image/video manager with tagging and perceptual dedup",
+  "description": "CheckCheck - 加密图片/视频管理工具，支持标签、感知查重与有序组",
+  "author": "quinaty",
   "main": "electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
@@ -29,21 +30,31 @@
     "wait-on": "^7.2.0"
   },
   "build": {
-    "appId": "com.mediatag.manager",
-    "productName": "MediaTagManager",
+    "appId": "com.checkcheck.app",
+    "productName": "CheckCheck",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/@ffmpeg-installer/**/*",
       "node_modules/ffmpeg-static/**/*",
-      "node_modules/jimp/**/*",
-      "node_modules/sql.js/**/*",
-      "node_modules/zustand/**/*"
+      "node_modules/@img/**/*"
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "CheckCheck",
+      "artifactName": "CheckCheck-${version}-Setup.${ext}"
     }
   }
 }

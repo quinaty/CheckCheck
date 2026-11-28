@@ -39,6 +39,27 @@ try {
   app.setPath('userData', dataDir);
 } catch {}
 
+// 应用改名为 CheckCheck 后 userData 目录随之变化。首次启动时把旧
+// media-tag-manager 配置（库路径、密码盐、校验值）复制过来，避免已建库失效。
+function migrateLegacyConfig(targetDir) {
+  const target = path.join(targetDir, 'config.json');
+  if (fs.existsSync(target)) return;
+  const legacy = [
+    path.join(app.getPath('appData'), 'media-tag-manager', 'config.json'),
+    path.join(__dirname, '..', '.appdata', 'config.json'),
+    path.join(os.tmpdir(), 'media-tag-manager', 'config.json'),
+  ];
+  for (const file of legacy) {
+    try {
+      if (file !== target && fs.existsSync(file)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+        fs.copyFileSync(file, target);
+        return;
+      }
+    } catch {}
+  }
+}
+
 // Custom protocol must be declared privileged before app is ready, otherwise
 // Chromium refuses to load it from <img>/<video> elements.
 protocol.registerSchemesAsPrivileged([
@@ -72,7 +93,7 @@ function createWindow() {
     height: 820,
     minWidth: 960,
     minHeight: 600,
-    title: 'MediaTag Manager',
+    title: 'CheckCheck',
     backgroundColor: '#1e1e2e',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -367,6 +388,7 @@ function registerLocalFileProtocol() {
 
 app.whenReady().then(() => {
   videoFix.cleanupStaleTemp();
+  migrateLegacyConfig(dataDir);
   config.init(app);
   registerMediaProtocol();
   registerLocalFileProtocol();

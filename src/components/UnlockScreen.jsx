@@ -44,7 +44,7 @@ export default function UnlockScreen({ onUnlock }) {
   return (
     <div className="auth-screen">
       <form className="auth-card" onSubmit={submit}>
-        <h1>MediaTag Manager</h1>
+        <h1>CheckCheck</h1>
         <div className="subtitle">输入主密码以解锁媒体库</div>
 
         <div className="field">
