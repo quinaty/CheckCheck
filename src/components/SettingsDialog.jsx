@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { useStore } from '../store';
-import { appConfirm } from '../helpers';
+import { confirmAction, refocus } from '../helpers';
 
 const api = window.api;
 
 export default function SettingsDialog({ onClose }) {
   const libraryPath = useStore((s) => s.libraryPath);
+  const settings = useStore((s) => s.settings);
+  const updateSettings = useStore((s) => s.updateSettings);
   const loadConfig = useStore((s) => s.loadConfig);
   const loadMedia = useStore((s) => s.loadMedia);
 
@@ -39,7 +41,9 @@ export default function SettingsDialog({ onClose }) {
     setMsg(null);
     const target = await api.chooseLibraryPath();
     if (!target) return;
-    if (!appConfirm(`将媒体库迁移到：\n${target}\n\n所有加密文件与数据库会被移动到新目录，期间请勿关闭应用。继续？`)) return;
+    // 原生选择目录对话框关闭后把键盘焦点还给窗口
+    refocus(0);
+    if (!(await confirmAction(`将媒体库迁移到：\n${target}\n\n所有加密文件与数据库会被移动到新目录，期间请勿关闭应用。继续？`))) return;
 
     setBusy('正在迁移媒体库…');
     const res = await api.migrateLibrary(target);
@@ -126,6 +130,39 @@ export default function SettingsDialog({ onClose }) {
             修改密码
           </button>
           <p className="setting-hint">修改密码会用新密钥重新加密全部文件，请务必记住新密码。</p>
+        </section>
+
+        <section className="settings-section">
+          <h3>画面显示</h3>
+          <div className="segmented">
+            <button
+              className={settings?.displayMode === 'contain' || !settings?.displayMode ? 'active' : ''}
+              disabled={!!busy}
+              onClick={() => updateSettings({ displayMode: 'contain' })}
+            >
+              保持原分辨率
+            </button>
+            <button
+              className={settings?.displayMode === 'fit' ? 'active' : ''}
+              disabled={!!busy}
+              onClick={() => updateSettings({ displayMode: 'fit' })}
+            >
+              适应屏幕
+            </button>
+            <button
+              className={settings?.displayMode === 'fill' ? 'active' : ''}
+              disabled={!!busy}
+              onClick={() => updateSettings({ displayMode: 'fill' })}
+            >
+              填充适应屏幕
+            </button>
+          </div>
+          <p className="setting-hint">
+            保持原分辨率：小图按原始像素显示，超出窗口的大图等比缩小；
+            适应屏幕：在保持长宽比的前提下等比放大或缩小，尽可能填满窗口且不超出；
+            填充适应屏幕：纵向填满窗口，宽画面会裁掉左右部分。
+            设置同时作用于查看器和幻灯片。
+          </p>
         </section>
 
         <section className="settings-section">

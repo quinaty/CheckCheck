@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '../store';
-import { appConfirm } from '../helpers';
+import { confirmAction } from '../helpers';
 import { ATTR_META } from './ImportAttrsDialog';
 
 export default function AttrManageDialog({ onClose }) {
@@ -36,7 +36,7 @@ export default function AttrManageDialog({ onClose }) {
   };
 
   const confirmDelete = async (v) => {
-    if (!appConfirm(`删除属性值「${v.name}」？\n使用该值的媒体会自动归入默认值「未分类」。`)) return;
+    if (!(await confirmAction(`删除属性值「${v.name}」？\n使用该值的媒体会自动归入默认值「未分类」。`))) return;
     await deleteAttrValue(v.id);
   };
 

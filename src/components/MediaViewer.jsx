@@ -39,6 +39,7 @@ const MIN_SCALE = 0.2;
 const MAX_SCALE = 10;
 
 export default function MediaViewer({ item, onClose }) {
+  const displayMode = useStore((s) => s.settings?.displayMode) || 'contain';
   const [showInfo, setShowInfo] = useState(true);
   const [tags, setTags] = useState([]);
   const [scale, setScale] = useState(1);
@@ -219,7 +220,7 @@ export default function MediaViewer({ item, onClose }) {
       }}
     >
       <div
-        className="viewer-stage"
+        className={'viewer-stage' + (displayMode === 'fill' || displayMode === 'fit' ? ` fit-${displayMode}` : '')}
         ref={stageRef}
         onMouseDown={onMouseDown}
         onMouseMove={onMouseMove}

@@ -188,7 +188,10 @@ async function hashImageViaSharp(filePath) {
   } catch {
     throw new Error('sharp 不可用');
   }
-  const raw = await sharp(filePath)
+  // 必须传 Buffer：sharp 以文件路径为输入时会由 libvips 持有文件句柄，
+  // 导致导入后源文件删不掉（EBUSY）。
+  const input = await fs.promises.readFile(filePath);
+  const raw = await sharp(input)
     .grayscale()
     .resize(DCT_SIZE, DCT_SIZE, { fit: 'fill' })
     .raw()

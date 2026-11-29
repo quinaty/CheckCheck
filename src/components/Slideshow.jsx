@@ -20,6 +20,7 @@ export default function Slideshow({
   loopCount,
   loopDuration,
   random,
+  displayMode,
   onClose,
 }) {
   // Each unit is either a single media or an ordered group. Random mode
@@ -271,7 +272,7 @@ export default function Slideshow({
 
   return (
     <div
-      className="slideshow"
+      className={'slideshow' + (displayMode === 'fill' || displayMode === 'fit' ? ` fit-${displayMode}` : '')}
       onMouseMove={onMouseMove}
       onMouseLeave={() => setShowControls(false)}
       onClick={onClose}

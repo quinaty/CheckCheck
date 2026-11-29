@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '../store';
-import { appConfirm, refocus } from '../helpers';
+import { confirmAction, refocus } from '../helpers';
 
 export default function TagSidebar() {
   const {
@@ -103,7 +103,7 @@ export default function TagSidebar() {
     const hint = hasChildren
       ? '\n其子 tag 会自动上移一层，不会被删除。'
       : '';
-    if (!appConfirm(`删除 tag「${tag.name}」？\n该 tag 会从所有媒体上移除，媒体本身不受影响。${hint}`)) return;
+    if (!(await confirmAction(`删除 tag「${tag.name}」？\n该 tag 会从所有媒体上移除，媒体本身不受影响。${hint}`))) return;
     await deleteTag(tag.id);
     refocus(0);
   };

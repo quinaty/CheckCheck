@@ -483,6 +483,26 @@ input:focus { border-color: var(--accent); }
   max-height: 100%;
   object-fit: contain;
 }
+/* 填充适应屏幕：保持长宽比，放大到纵向填满，宽画面裁掉左右 */
+/* 适应屏幕：保持长宽比等比放大/缩小，尽量填满且不超出 */
+.slideshow.fit-fit img,
+.slideshow.fit-fit video {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+}
+.slideshow.fit-fill {
+  overflow: hidden;
+}
+.slideshow.fit-fill img,
+.slideshow.fit-fill video {
+  height: 100%;
+  width: auto;
+  max-width: none;
+  max-height: none;
+}
 /* Bottom overlay: progress bar + controls, hidden until hovered */
 .slideshow-footer {
   position: absolute;
@@ -606,6 +626,15 @@ input:focus { border-color: var(--accent); }
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+
+/* ===== 应用内确认框 ===== */
+.confirm-dialog { max-width: 420px; width: 90%; }
+.confirm-message {
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-line;
+  margin-bottom: 20px;
 }
 
 /* ===== Help dialog ===== */
@@ -1039,6 +1068,27 @@ input:focus { border-color: var(--accent); }
   user-select: none;
 }
 .viewer-stage img { cursor: inherit; }
+/* 填充适应屏幕：保持长宽比，放大到纵向填满，宽画面裁掉左右 */
+/* 适应屏幕：保持长宽比等比放大/缩小，尽量填满且不超出 */
+.viewer-stage.fit-fit img,
+.viewer-stage.fit-fit video {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+}
+.viewer-stage.fit-fill {
+  overflow: hidden;
+}
+.viewer-stage.fit-fill img,
+.viewer-stage.fit-fill video {
+  height: 100%;
+  width: auto;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+}
 .viewer-info {
   width: 300px;
   flex-shrink: 0;

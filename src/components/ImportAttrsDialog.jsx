@@ -135,6 +135,8 @@ export default function ImportAttrsDialog({
   });
   const [previewIdx, setPreviewIdx] = useState(0);
   const [makeGroup, setMakeGroup] = useState(false);
+  // 提交后立即卸载预览：<img>/<video> 会短暂占用本地文件，导致源文件删不掉
+  const [closing, setClosing] = useState(false);
 
   const allChosen = ATTR_META.every(({ key }) => selected[key]);
 
@@ -156,7 +158,7 @@ export default function ImportAttrsDialog({
         <div className="import-attrs-body">
           {/* Preview of the media about to be imported */}
           <div className="import-preview">
-            {previewPath && (
+            {previewPath && !closing && (
               <div className="import-preview-main">
                 {isImagePath(previewPath) ? (
                   <img src={localFileUrl(previewPath)} alt={baseName(previewPath)} />
@@ -219,7 +221,9 @@ export default function ImportAttrsDialog({
               try {
                 localStorage.setItem('last-import-attrs', JSON.stringify(selected));
               } catch {}
-              onConfirm(selected, makeGroup);
+              setClosing(true);
+              // 等预览元素真正卸载、释放文件句柄后再开始导入
+              setTimeout(() => onConfirm(selected, makeGroup), 80);
             }}
           >
             开始导入

@@ -17,6 +17,7 @@ const DEFAULT_CONFIG = {
     slideshowLoopDuration: 30,  // seconds threshold in 'condition' mode
     similarThreshold: 5,
     moveOnImport: true,
+    displayMode: 'contain', // 'contain' 原分辨率 | 'fit' 适应屏幕 | 'fill' 纵向填充
   },
 };
 
@@ -34,6 +35,7 @@ function init(app) {
   }
   // ensure settings defaults
   config.settings = { ...DEFAULT_CONFIG.settings, ...(config.settings || {}) };
+  if (config.settings.displayMode === 'stretch') config.settings.displayMode = 'fill';
 }
 
 function get() {

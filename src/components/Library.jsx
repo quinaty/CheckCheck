@@ -1,6 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { useStore } from '../store';
-import { appConfirm, refocus } from '../helpers';
+import { confirmAction, refocus } from '../helpers';
 import MediaCard from './MediaCard';
 import TagSidebar from './TagSidebar';
 import TagPanel from './TagPanel';
@@ -76,6 +76,15 @@ export default function Library() {
       }
       const parts = [];
       if (res.imported && res.imported.length) parts.push(`已导入 ${res.imported.length} 个`);
+      const notRemoved = (res.imported || []).filter((r) => r.sourceRemoved === false);
+      if (notRemoved.length) {
+        const deferred = notRemoved.filter((r) => r.sourceDeferred).length;
+        const failed = notRemoved.length - deferred;
+        const bits = [];
+        if (deferred) bits.push(`${deferred} 个源文件被占用，已转后台重试删除`);
+        if (failed) bits.push(`${failed} 个源文件删除失败`);
+        parts.push(bits.join('，'));
+      }
       if (res.pending && res.pending.length) parts.push(`待确认相似项 ${res.pending.length} 个`);
       if (res.skipped && res.skipped.length) {
         const reasons = [...new Set(res.skipped.map((s) => s.reason))].join('；');
@@ -97,8 +106,19 @@ export default function Library() {
   }, [loadMedia, loadTags]);
 
   const onResolveDup = async (decisions) => {
-    await api.resolveSimilar(decisions);
+    // 先卸载对比弹窗（其中的本地预览图会占用源文件），再执行删除
     setPendingDup([]);
+    await new Promise((r) => setTimeout(r, 150));
+    const res = await api.resolveSimilar(decisions);
+    const notRemoved = ((res && res.results) || []).filter((r) => r.sourceRemoved === false);
+    if (notRemoved.length) {
+      const deferred = notRemoved.filter((r) => r.sourceDeferred).length;
+      const failed = notRemoved.length - deferred;
+      const bits = [];
+      if (deferred) bits.push(`${deferred} 个源文件被占用，已转后台重试删除`);
+      if (failed) bits.push(`${failed} 个源文件删除失败`);
+      setNotice(bits.join('，'));
+    }
     await loadMedia();
     await loadTags();
   };
@@ -247,11 +267,11 @@ export default function Library() {
                 const ids = selectedIds.filter((id) => media.some((m) => m.id === id));
                 if (gids.length === 1) {
                   const count = ids.length - 1;
-                  if (!appConfirm(`将选中的 ${count} 个媒体加入该有序组？`)) return;
+                  if (!(await confirmAction(`将选中的 ${count} 个媒体加入该有序组？`))) return;
                   const res = await mergeGroups(ids);
                   setNotice(res.ok ? `已加入 ${count} 个媒体` : (res.error || '合并失败'));
                 } else {
-                  if (!appConfirm(`将选中的 ${gids.length} 个有序组按顺序合并为一个组？`)) return;
+                  if (!(await confirmAction(`将选中的 ${gids.length} 个有序组按顺序合并为一个组？`))) return;
                   const res = await mergeGroups(ids);
                   setNotice(res.ok ? `已合并为 1 个有序组（原 ${gids.length} 组）` : (res.error || '合并失败'));
                 }
@@ -260,13 +280,13 @@ export default function Library() {
             {media.some((m) => m.type === 'group' && selectedIds.includes(m.id)) && (
               <button className="ghost" onClick={async () => {
                 const gids = media.filter((m) => m.type === 'group' && selectedIds.includes(m.id)).map((m) => m.id);
-                if (!appConfirm(`拆分选中的 ${gids.length} 个有序组？组内媒体将回到库中并继承组的 tag。`)) return;
+                if (!(await confirmAction(`拆分选中的 ${gids.length} 个有序组？组内媒体将回到库中并继承组的 tag。`))) return;
                 const res = await splitGroups(gids);
                 if (res.ok) setNotice(`已拆分，释放 ${res.released.length} 个媒体`);
               }}>拆分组</button>
             )}
             <button className="ghost" onClick={async () => {
-              if (!appConfirm(`将选中的 ${selectedIds.length} 个项目解密还原到原位置，并从库中移除？`)) return;
+              if (!(await confirmAction(`将选中的 ${selectedIds.length} 个项目解密还原到原位置，并从库中移除？`))) return;
               const res = await removeSelected();
               if (res && res.failed && res.failed.length) {
                 setNotice(`还原失败 ${res.failed.length} 个：` + res.failed.map((f) => f.reason).join('；'));
@@ -274,8 +294,8 @@ export default function Library() {
                 setNotice(`已还原 ${res.restored.length} 个文件到原位置`);
               }
             }}>还原并移出</button>
-            <button className="danger" onClick={() => {
-              if (appConfirm(`彻底删除选中的 ${selectedIds.length} 个项目？\n（记录和加密文件都会被删除，无法恢复）`)) deleteSelected();
+            <button className="danger" onClick={async () => {
+              if (await confirmAction(`彻底删除选中的 ${selectedIds.length} 个项目？\n（记录和加密文件都会被删除，无法恢复）`)) await deleteSelected();
             }}>彻底删除</button>
           </>
         )}
@@ -383,6 +403,7 @@ export default function Library() {
           loopCount={slideshow.loopCount}
           loopDuration={slideshow.loopDuration}
           random={slideshow.random}
+          displayMode={settings?.displayMode}
           onClose={() => { setSlideshow(null); refocus(0); refocus(120); }}
         />
       )}

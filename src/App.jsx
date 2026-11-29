@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import SetupScreen from './components/SetupScreen';
 import UnlockScreen from './components/UnlockScreen';
 import Library from './components/Library';
+import ConfirmDialog from './components/ConfirmDialog';
 
 const api = window.api;
 
@@ -31,5 +32,10 @@ export default function App() {
     return <UnlockScreen onUnlock={() => setScreen('library')} />;
   }
 
-  return <Library />;
+  return (
+    <>
+      <Library />
+      <ConfirmDialog />
+    </>
+  );
 }

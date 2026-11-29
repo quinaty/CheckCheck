@@ -128,7 +128,11 @@ function createWindow() {
 function restoreKeyboardFocus() {
   if (!mainWindow) return;
   try {
-    mainWindow.focus();
+    if (!mainWindow.isFocused()) {
+      // Windows 上后台窗口的 focus() 可能被前台锁忽略，steal 强制激活
+      if (process.platform === 'win32') app.focus({ steal: true });
+      mainWindow.focus();
+    }
     mainWindow.webContents.focus();
   } catch {}
 }
@@ -137,6 +141,7 @@ ipcMain.handle('app:refocus', () => {
   restoreKeyboardFocus();
   // 对话框关闭 / 全屏切换时，紧随其后的一次 focus 可能被窗口激活流程吞掉
   setTimeout(restoreKeyboardFocus, 60);
+  setTimeout(restoreKeyboardFocus, 250);
   return true;
 });
 

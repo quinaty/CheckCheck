@@ -101,10 +101,12 @@ async function getImageDimensions(filePath) {
       }
     } catch {}
     // Last resort: sharp decodes formats neither Jimp nor nativeImage handle
-    // (AVIF/HEIF in particular)
+    // (AVIF/HEIF in particular). Pass a Buffer: a file path keeps a libvips
+    // handle open and later blocks deleting the import source.
     try {
       const sharp = require('sharp');
-      const meta = await sharp(filePath).metadata();
+      const input = await fs.promises.readFile(filePath);
+      const meta = await sharp(input).metadata();
       if (meta.width && meta.height) {
         return { width: meta.width, height: meta.height };
       }
@@ -118,6 +120,65 @@ async function getImageDimensions(filePath) {
  * `importedAt` 由调用方指定：批量导入时同一批要使用递减的连续时间戳，
  * 才能让「按导入时间倒序」的列表保持用户选择顺序。
  */
+// 删除被占用时转入后台重试：预览视频/图片的渲染进程可能还会短暂持有文件句柄
+const deferredDeletes = new Map(); // filePath -> timer
+
+function scheduleDeferredDelete(filePath) {
+  if (deferredDeletes.has(filePath)) return;
+  let tries = 0;
+  const tick = () => {
+    tries += 1;
+    try {
+      fs.unlinkSync(filePath);
+      deferredDeletes.delete(filePath);
+      logStep('import: deferred delete ok', filePath, tries);
+      return;
+    } catch (e) {
+      if (e.code === 'ENOENT') {
+        deferredDeletes.delete(filePath);
+        return;
+      }
+      if (tries >= 30) {
+        deferredDeletes.delete(filePath);
+        logStep('import: deferred delete gave up', filePath, e.code || (e && e.message));
+        return;
+      }
+      deferredDeletes.set(filePath, setTimeout(tick, 2000));
+    }
+  };
+  deferredDeletes.set(filePath, setTimeout(tick, 2000));
+}
+
+/**
+ * 删除导入源文件。Windows 上预览图的渲染进程、缩略图缓存或杀毒软件可能短暂占用文件，
+ * 直接 unlink 会抛 EBUSY/EPERM。先同步重试约 3 秒，仍失败则转入后台继续重试，
+ * 避免像以前那样被 catch 静默吞掉（表现为「选了跳过，源文件却还在」）。
+ */
+async function removeSourceFile(filePath) {
+  if (!filePath) return { ok: true };
+  for (let i = 0; i < 6; i += 1) {
+    try {
+      fs.unlinkSync(filePath);
+      return { ok: true };
+    } catch (e) {
+      if (e.code === 'ENOENT') return { ok: true };
+      if (i === 5) {
+        // 诊断：把占用该文件的进程写进日志，方便定位是谁没释放句柄
+        let holders = 'unknown';
+        try {
+          const { whoHoldsFile } = require('./lockInfo');
+          holders = (await whoHoldsFile(filePath)) || 'unknown';
+        } catch {}
+        logStep('import: source locked by', filePath, e.code || (e && e.message), holders);
+        scheduleDeferredDelete(filePath);
+        return { ok: false, deferred: true, error: e.code || (e && e.message) };
+      }
+      await new Promise((r) => setTimeout(r, Math.min(250 * (i + 1), 1000)));
+    }
+  }
+  return { ok: true };
+}
+
 async function commitImport(filePath, originalName, mime, type, phash, attrs, importedAt) {
   const libraryPath = config.get().libraryPath;
   if (!fs.existsSync(libraryPath)) fs.mkdirSync(libraryPath, { recursive: true });
@@ -184,11 +245,15 @@ async function commitImport(filePath, originalName, mime, type, phash, attrs, im
     });
 
     // If configured to move, delete the source after successful encryption
+    let sourceRemoved = true;
+    let sourceDeferred = false;
     if (config.get().settings.moveOnImport) {
-      try { fs.unlinkSync(filePath); } catch {}
+      const del = await removeSourceFile(filePath);
+      sourceRemoved = del.ok;
+      sourceDeferred = !!del.deferred;
     }
 
-    return { id, original_name: originalName, mime_type: sourceMime, type, phash };
+    return { id, original_name: originalName, mime_type: sourceMime, type, phash, sourceRemoved, sourceDeferred };
   } finally {
     // Plaintext transcode output never lingers on disk
     if (tempTranscoded) videoFix.removeTemp(tempTranscoded);
@@ -686,10 +751,14 @@ function registerIpcHandlers() {
     for (const d of decisions) {
       if (d.action === 'skip') {
         // The user chose to keep the library copy: remove the incoming duplicate
-        try {
-          if (d.filePath && fs.existsSync(d.filePath)) fs.unlinkSync(d.filePath);
-        } catch {}
-        results.push({ filePath: d.filePath, status: 'skipped' });
+        const del = await removeSourceFile(d.filePath);
+        results.push({
+          filePath: d.filePath,
+          status: 'skipped',
+          sourceRemoved: del.ok,
+          sourceDeferred: !!del.deferred,
+          deleteError: del.error,
+        });
         continue;
       }
       if (d.action === 'add') {
