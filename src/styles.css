@@ -157,6 +157,21 @@ input:focus { border-color: var(--accent); }
   flex-shrink: 0;
 }
 .panel-heading h3 { flex: 1; }
+/* 显示/排除过滤模式切换按钮 */
+.filter-mode-toggle {
+  padding: 3px 8px;
+  margin-right: 4px;
+  background: var(--bg-3);
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 16px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.filter-mode-toggle:hover { color: var(--text); }
+.filter-mode-toggle.exclude { background: var(--danger); color: white; border-color: var(--danger); }
 .panel-toggle {
   padding: 4px 6px;
   background: transparent;
@@ -195,6 +210,13 @@ input:focus { border-color: var(--accent); }
 }
 .tag-item:hover { background: var(--bg-3); }
 .tag-item.active { background: var(--accent); color: white; }
+/* 排除过滤选中的 tag：用危险色描边/背景区分于「显示」选中 */
+.tag-item.excluded {
+  background: var(--bg-3);
+  outline: 1px dashed var(--danger);
+  color: var(--danger);
+}
+.tag-item.excluded .count { background: rgba(255,255,255,0.2); color: var(--danger); }
 .tag-item .count {
   margin-left: auto;
   font-size: 11px;
@@ -204,6 +226,135 @@ input:focus { border-color: var(--accent); }
   border-radius: 10px;
 }
 .tag-item.active .count { background: rgba(255,255,255,0.2); color: white; }
+/* 排除过滤眼睛按钮（tag 与属性值共用） */
+.tag-actions .eye,
+.attr-value-actions .eye {
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  padding: 1px 3px;
+  cursor: pointer;
+  opacity: 0.55;
+  line-height: 1;
+}
+.tag-actions .eye:hover,
+.attr-value-actions .eye:hover { opacity: 1; }
+.tag-actions .eye.active,
+.attr-value-actions .eye.active { opacity: 1; color: var(--danger); }
+
+/* 导出对话框 */
+.export-dialog { max-width: 420px; width: 90%; }
+.export-options {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}
+.export-option {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px 10px;
+  font-size: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.export-option:hover { border-color: var(--accent); color: var(--accent); }
+.export-sub { font-size: 11px; color: var(--text-dim); }
+.export-password {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.export-password label { font-size: 12px; color: var(--text-dim); }
+.export-password input {
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+}
+/* 主界面属性筛选行内的眼睛按钮 */
+.filter-item .eye {
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  padding: 0 3px;
+  cursor: pointer;
+  opacity: 0.55;
+  line-height: 1;
+}
+.filter-item .eye:hover:not(:disabled) { opacity: 1; }
+.filter-item .eye.active { opacity: 1; color: var(--danger); }
+.filter-item .eye:disabled { opacity: 0.25; cursor: default; }
+
+/* 主界面属性值筛选 chip 列表 */
+.attr-filter-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.attr-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.attr-filter-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.attr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 1px 4px 1px 10px;
+  font-size: 12px;
+  color: var(--text);
+}
+.attr-chip-name {
+  background: none;
+  border: none;
+  color: inherit;
+  font-size: 12px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.attr-chip-count {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.attr-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+.attr-chip.active .attr-chip-count { color: rgba(255,255,255,0.8); }
+.attr-chip.excluded {
+  border-style: dashed;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.attr-chip .eye {
+  background: transparent;
+  border: none;
+  font-size: 11px;
+  padding: 0 3px;
+  cursor: pointer;
+  opacity: 0.5;
+  line-height: 1;
+}
+.attr-chip .eye:hover { opacity: 1; }
+.attr-chip .eye.active { opacity: 1; color: var(--danger); }
 
 .tag-item .tag-name {
   flex: 1;

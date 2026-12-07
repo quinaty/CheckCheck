@@ -59,6 +59,142 @@ function availablePath(target) {
   return candidate;
 }
 
+// 极简 store 模式 ZIP（不压缩，直接打包），用于「导出为压缩包」。
+// 避免引入第三方依赖；媒体文件本身已是压缩格式（jpg/mp4/gif），再压缩收益有限。
+// entries: [{ name: string, buffer: Buffer }]；返回写入 zip 后完整的 Buffer。
+function buildZipBuffer(entries) {
+  const localHeader = [];
+  const central = [];
+  let offset = 0;
+  const FILE_SIG = 0x04034b50;
+  const CENTRAL_SIG = 0x02014b50;
+  const END_SIG = 0x06054b50;
+
+  for (const e of entries) {
+    const nameBuf = Buffer.from(e.name, 'utf8');
+    const data = e.buffer;
+    const crc = crc32(data);
+
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(FILE_SIG, 0);
+    lh.writeUInt16LE(20, 4);   // version needed
+    lh.writeUInt16LE(0x0800, 6); // UTF-8 flag
+    lh.writeUInt16LE(0, 8);   // compression = store
+    lh.writeUInt16LE(0, 10);   // mod time
+    lh.writeUInt16LE(0, 12);   // mod date
+    lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(data.length, 18); // compressed size
+    lh.writeUInt32LE(data.length, 22); // uncompressed size
+    lh.writeUInt16LE(nameBuf.length, 26);
+    lh.writeUInt16LE(0, 28);   // extra len
+    localHeader.push(lh, nameBuf, data);
+
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(CENTRAL_SIG, 0);
+    ch.writeUInt16LE(20, 4);   // version made by
+    ch.writeUInt16LE(20, 6);   // version needed
+    ch.writeUInt16LE(0x0800, 8); // UTF-8 flag
+    ch.writeUInt16LE(0, 10);   // compression
+    ch.writeUInt16LE(0, 12);   // mod time
+    ch.writeUInt16LE(0, 14);   // mod date
+    ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(data.length, 20);
+    ch.writeUInt32LE(data.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt16LE(0, 30);   // extra
+    ch.writeUInt16LE(0, 32);   // comment
+    ch.writeUInt16LE(0, 34);   // disk
+    ch.writeUInt16LE(0, 36);   // internal attrs
+    ch.writeUInt32LE(0, 38);   // external attrs
+    ch.writeUInt32LE(offset, 42); // local header offset
+    central.push(ch, nameBuf);
+
+    offset += lh.length + nameBuf.length + data.length;
+  }
+
+  const centralBuf = Buffer.concat(central);
+  const localBuf = Buffer.concat(localHeader);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(END_SIG, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralBuf.length, 12);
+  end.writeUInt32LE(localBuf.length, 16);
+  end.writeUInt16LE(0, 20);
+  return Buffer.concat([localBuf, centralBuf, end]);
+}
+
+// 把 tag id 转成路径数组（自下而上：[child, parent, grandparent, ...]）
+function tagIdToPath(tagId) {
+  const path = [];
+  let cur = tagId;
+  const seen = new Set();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const stmt = db.getDb().prepare('SELECT name, parent_id FROM tags WHERE id = ?');
+    stmt.bind([cur]);
+    let row = null;
+    if (stmt.step()) row = stmt.getAsObject();
+    stmt.free();
+    if (!row) break;
+    path.unshift(row.name);
+    cur = row.parent_id;
+  }
+  return path;
+}
+
+// 为导出的文件集合构建 manifest：{ files: [{ name, tags: [[...path], ...], attrs: { dim: name } }] }
+function buildManifest(decoded) {
+  const attrDims = db.ATTR_DIMENSIONS;
+  const attrNameCache = {}; // { id: name }
+  const attrNameOf = (id) => {
+    if (id == null) return null;
+    if (attrNameCache[id] !== undefined) return attrNameCache[id];
+    let name = null;
+    const stmt = db.getDb().prepare('SELECT name FROM attr_values WHERE id = ?');
+    stmt.bind([id]);
+    if (stmt.step()) name = stmt.getAsObject().name;
+    stmt.free();
+    attrNameCache[id] = name;
+    return name;
+  };
+
+  const files = [];
+  for (const d of decoded) {
+    const row = d.row;
+    // row 是 db.getMediaById 返回的对象，含 attr_<dim>_id 与通过 join 拿到的 tags。
+    // 直接用 db 调用：
+    const tags = db.getTagsForMedia(row.id).map((t) => tagIdToPath(t.id));
+    const attrs = {};
+    for (const dim of attrDims) {
+      const col = `attr_${dim}_id`;
+      const id = row[col];
+      const name = attrNameOf(id);
+      if (name) attrs[dim] = name;
+    }
+    files.push({ name: d.name, tags, attrs });
+  }
+  return { version: 1, files };
+}
+
+// CRC32 查表
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
 function getVideoInfo(filePath) {
   return new Promise((resolve) => {
     if (!ffmpegPath) return resolve({ width: null, height: null, duration: null });
@@ -476,9 +612,15 @@ function registerIpcHandlers() {
 
   // --- Media ---
 
-  ipcMain.handle('media:list', (event, { tagIds, attrs, type } = {}) => {
+  ipcMain.handle('media:list', (event, { tagIds, attrs, type, excludeTagIds, excludeAttrs } = {}) => {
     if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
-    const rows = db.listMedia({ tagIds: tagIds || [], attrs: attrs || {}, type: type || null });
+    const rows = db.listMedia({
+      tagIds: tagIds || [],
+      attrs: attrs || {},
+      type: type || null,
+      excludeTagIds: excludeTagIds || [],
+      excludeAttrs: excludeAttrs || {},
+    });
     // Return the counts in the same round trip: three separate IPC calls on
     // every filter/refresh was a noticeable part of the loading latency.
     return {
@@ -652,6 +794,356 @@ function registerIpcHandlers() {
     }
 
     return { ok: true, restored, failed };
+  });
+
+  // 导出：把选中的媒体（或符合当前筛选条件的全部媒体）解密后写到指定目录
+  // （文件夹）或打包成一个 zip（压缩包）。
+  // 与「还原并移出」不同：导出只读不删，库中的记录与加密文件都保留。
+  ipcMain.handle('media:export', async (event, { ids, filter, targetDir, asZip, asEncrypted, password, includeMeta } = {}) => {
+    if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
+    if (!targetDir) return { ok: false, error: '未选择导出目录' };
+
+    // 导出范围：优先「选中的媒体」；没有选中时导出「符合当前 tag/属性筛选条件的全部媒体」
+    let rows = [];
+    if (Array.isArray(ids) && ids.length > 0) {
+      rows = ids.map((id) => db.getMediaById(id)).filter(Boolean);
+    } else if (filter) {
+      rows = db.listMedia({
+        tagIds: filter.tagIds || [],
+        attrs: filter.attrs || {},
+        type: filter.type || null,
+        excludeTagIds: filter.excludeTagIds || [],
+        excludeAttrs: filter.excludeAttrs || {},
+      });
+    }
+    if (rows.length === 0) return { ok: false, error: '没有可导出的媒体' };
+
+    // 展开组：组本身没有文件，导出其全部子项
+    const files = []; // { row, name }
+    for (const m of rows) {
+      if (m.type === 'group') {
+        for (const child of db.getGroupItems(m.id)) {
+          if (child && child.encrypted_path) files.push({ row: child, name: child.original_name });
+        }
+      } else if (m.encrypted_path) {
+        files.push({ row: m, name: m.original_name });
+      }
+    }
+    if (files.length === 0) return { ok: false, error: '没有可导出的媒体' };
+
+    try {
+      fs.mkdirSync(targetDir, { recursive: true });
+    } catch (e) {
+      return { ok: false, error: '无法创建导出目录：' + (e && e.message) };
+    }
+
+    const exported = [];
+    const failed = [];
+    const usedNames = new Set();
+
+    // 先解码所有文件，再统一写盘或打包
+    const decoded = [];
+    for (const f of files) {
+      try {
+        const buffer = cryptoLib.getMediaBuffer(f.row.encrypted_path);
+        decoded.push({ name: f.name, buffer, row: f.row });
+      } catch (e) {
+        failed.push({ id: f.row.id, name: f.name, reason: e && (e.message || String(e)) });
+        logStep('export: decode failed', f.row.id, e && (e.message || String(e)));
+      }
+    }
+
+    const uniqueName = (name) => {
+      const ext = path.extname(name);
+      const base = path.basename(name, ext);
+      let candidate = name;
+      let i = 1;
+      while (usedNames.has(candidate.toLowerCase())) {
+        candidate = `${base} (${i})${ext}`;
+        i += 1;
+      }
+      usedNames.add(candidate.toLowerCase());
+      return candidate;
+    };
+
+    // 通用：构建 entries。includeMeta 时在 zip 里附加 manifest.json。
+    const buildEntries = () => {
+      const entries = decoded.map((d) => ({ name: uniqueName(d.name), buffer: d.buffer }));
+      if (includeMeta) {
+        try {
+          const manifest = buildManifest(decoded);
+          entries.push({
+            name: 'manifest.json',
+            buffer: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'),
+          });
+        } catch (e) {
+          logStep('export: manifest build failed', e && (e.message || String(e)));
+        }
+      }
+      return entries;
+    };
+
+    if (asEncrypted) {
+      // 导出为加密数据：zip 打包后整体 AES-256-GCM 加密。
+      // 密码留空时默认使用主密码（直接复用内存中的主密钥）。
+      // 文件格式：[MAGIC 8B][salt 16B][IV 12B][authTag 16B][ciphertext]
+      try {
+        const entries = buildEntries();
+        const zipBuf = buildZipBuffer(entries);
+        const salt = cryptoLib.generateSalt();
+        const iv = crypto.randomBytes(12);
+        const pwd = (password && String(password).trim()) || '';
+        const key = pwd
+          ? crypto.pbkdf2Sync(pwd, salt, 100000, 32, 'sha256')
+          : cryptoLib.getKey();
+        if (!key) return { ok: false, error: '无法使用主密码加密，请重新解锁' };
+        const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+        const ciphertext = Buffer.concat([cipher.update(zipBuf), cipher.final()]);
+        const tag = cipher.getAuthTag();
+        const MAGIC = Buffer.from('MEDBAG01', 'utf8');
+        const out = Buffer.concat([MAGIC, salt, iv, tag, ciphertext]);
+        const bagPath = availablePath(path.join(targetDir, 'export.medbag'));
+        fs.writeFileSync(bagPath, out);
+        logStep('export: encrypted bag written', bagPath, decoded.length);
+        return { ok: true, path: bagPath, count: decoded.length, failed };
+      } catch (e) {
+        return { ok: false, error: '加密导出失败：' + (e && (e.message || String(e))), failed };
+      }
+    }
+
+    if (asZip) {
+      try {
+        const zipPath = availablePath(path.join(targetDir, 'export.zip'));
+        const entries = buildEntries();
+        const zipBuf = buildZipBuffer(entries);
+        fs.writeFileSync(zipPath, zipBuf);
+        logStep('export: zip written', zipPath, decoded.length);
+        return { ok: true, path: zipPath, count: decoded.length, failed };
+      } catch (e) {
+        return { ok: false, error: '打包失败：' + (e && (e.message || String(e))), failed };
+      }
+    }
+
+    // 完整导出：逐个写文件
+    for (const d of decoded) {
+      try {
+        const finalPath = availablePath(path.join(targetDir, uniqueName(d.name)));
+        fs.writeFileSync(finalPath, d.buffer);
+        exported.push({ id: d.row.id, path: finalPath });
+        logStep('export: written', finalPath);
+      } catch (e) {
+        failed.push({ id: d.row.id, name: d.name, reason: e && (e.message || String(e)) });
+      }
+    }
+
+    return { ok: true, path: targetDir, exported, failed };
+  });
+
+  ipcMain.handle('media:choose-dir', async () => {
+    const result = await dialog.showOpenDialog({
+      properties: ['openDirectory', 'createDirectory'],
+      title: '选择导出目录',
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0];
+  });
+
+  // 选择要导入的 .medbag 文件
+  ipcMain.handle('media:choose-bag', async () => {
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      title: '选择加密导出文件（.medbag）',
+      filters: [{ name: '加密媒体包', extensions: ['medbag'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    return result.filePaths[0];
+  });
+
+  // 导入加密数据：解密 .medbag → 解 zip → 逐个写入库（重新加密），库中原有数据不受影响。
+  // 密码留空时默认使用主密码（直接复用内存中的主密钥）。
+  ipcMain.handle('media:import-bag', async (event, { bagPath, password, attrs } = {}) => {
+    if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
+    if (!bagPath) return { ok: false, error: '未选择文件' };
+    const pwd = (password && String(password).trim()) || '';
+
+    let raw;
+    try {
+      raw = fs.readFileSync(bagPath);
+    } catch (e) {
+      return { ok: false, error: '无法读取文件：' + (e && e.message) };
+    }
+    const MAGIC = Buffer.from('MEDBAG01', 'utf8');
+    if (raw.length < 8 + 16 + 12 + 16 || !raw.subarray(0, 8).equals(MAGIC)) {
+      return { ok: false, error: '不是有效的加密媒体包文件' };
+    }
+    const salt = raw.subarray(8, 24);
+    const iv = raw.subarray(24, 36);
+    const tag = raw.subarray(36, 52);
+    const ciphertext = raw.subarray(52);
+    let zipBuf;
+    try {
+      const key = pwd
+        ? crypto.pbkdf2Sync(pwd, salt, 100000, 32, 'sha256')
+        : cryptoLib.getKey();
+      if (!key) return { ok: false, error: '无法使用主密码解密，请重新解锁' };
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(tag);
+      zipBuf = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    } catch (e) {
+      return { ok: false, error: '密码错误或文件已损坏' };
+    }
+
+    // 解 zip（store 模式）：解析 local headers 取出每个文件
+    const files = []; // { name, buffer }
+    try {
+      let off = 0;
+      while (off + 30 <= zipBuf.length) {
+        const sig = zipBuf.readUInt32LE(off);
+        if (sig !== 0x04034b50) break;
+        const nameLen = zipBuf.readUInt16LE(off + 26);
+        const extraLen = zipBuf.readUInt16LE(off + 28);
+        const compSize = zipBuf.readUInt32LE(off + 18);
+        const name = zipBuf.subarray(off + 30, off + 30 + nameLen).toString('utf8');
+        const dataStart = off + 30 + nameLen + extraLen;
+        const data = zipBuf.subarray(dataStart, dataStart + compSize);
+        files.push({ name, buffer: Buffer.from(data) });
+        off = dataStart + compSize;
+      }
+    } catch (e) {
+      return { ok: false, error: '解压失败：' + (e && e.message) };
+    }
+    if (files.length === 0) return { ok: false, error: '包内没有文件' };
+
+    // 抽出 manifest.json（导出时附带的 tag / 属性元数据），其余当媒体文件处理。
+    let manifest = null;
+    const mediaFiles = [];
+    for (const f of files) {
+      if (f.name === 'manifest.json') {
+        try {
+          manifest = JSON.parse(f.buffer.toString('utf8'));
+        } catch (e) {
+          logStep('import-bag: manifest parse failed', e && (e.message || String(e)));
+        }
+      } else {
+        mediaFiles.push(f);
+      }
+    }
+
+    // 与普通导入保持一致：只把解密出的文件写到临时目录并返回路径列表，
+    // 由前端走「预览 + 填写属性 + 相似去重」的完整入库流程，不在此处直接入库。
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medbag-'));
+    const tmpPaths = [];
+    const skipped = [];
+    for (const f of mediaFiles) {
+      const name = path.basename(f.name);
+      if (!isSupported(name)) {
+        skipped.push({ name, reason: '不支持的文件类型' });
+        continue;
+      }
+      const tmpFile = path.join(tmpDir, name);
+      try {
+        fs.writeFileSync(tmpFile, f.buffer);
+        tmpPaths.push(tmpFile);
+      } catch (e) {
+        skipped.push({ name, reason: '写入临时目录失败: ' + (e && (e.message || e)) });
+      }
+    }
+
+    logStep('import-bag: unpacked', { tmpDir, count: tmpPaths.length, skipped: skipped.length, hasManifest: !!manifest });
+    // 注意：tmpDir 由主进程在下次启动/或前端用完后清理；这里不主动删，
+    // 因为前端还要拿这些路径走 importFiles 入库。
+    return { ok: true, tmpDir, paths: tmpPaths, skipped, manifest };
+  });
+
+  // 同步 .medbag 内的 manifest 元数据：按名称匹配 tag 路径 / 属性值，找不到则新建。
+  // 参数：{ manifest, nameToMediaId } —— manifest.files[i].name 对应 nameToMediaId[name] = 新入库 mediaId。
+  ipcMain.handle('media:apply-manifest', async (event, { manifest, nameToMediaId } = {}) => {
+    if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
+    if (!manifest || !Array.isArray(manifest.files) || !nameToMediaId) {
+      return { ok: false, error: 'manifest 格式无效' };
+    }
+    const dbObj = db.getDb();
+
+    // tag 路径缓存：tagPathKey('父/子') -> tagId；按名称逐级匹配或新建。
+    const tagPathCache = new Map();
+    const resolveTagPath = (pathArr) => {
+      if (!Array.isArray(pathArr) || pathArr.length === 0) return null;
+      const key = pathArr.join('/');
+      if (tagPathCache.has(key)) return tagPathCache.get(key);
+      let parentId = null;
+      let currentId = null;
+      for (const name of pathArr) {
+        const stmt = parentId === null
+          ? dbObj.prepare('SELECT id FROM tags WHERE name = ? AND parent_id IS NULL')
+          : dbObj.prepare('SELECT id FROM tags WHERE name = ? AND parent_id = ?');
+        if (parentId === null) stmt.bind([name]);
+        else stmt.bind([name, parentId]);
+        let foundId = null;
+        if (stmt.step()) foundId = stmt.getAsObject().id;
+        stmt.free();
+        if (foundId == null) {
+          foundId = db.createTag(name, parentId);
+        }
+        currentId = foundId;
+        parentId = foundId;
+      }
+      tagPathCache.set(key, currentId);
+      return currentId;
+    };
+
+    // 属性值缓存：`${dim}/${name}` -> valueId
+    const attrCache = new Map();
+    const resolveAttrValue = (dim, name) => {
+      const key = `${dim}/${name}`;
+      if (attrCache.has(key)) return attrCache.get(key);
+      let id = null;
+      const stmt = dbObj.prepare('SELECT id FROM attr_values WHERE dimension = ? AND name = ?');
+      stmt.bind([dim, name]);
+      if (stmt.step()) id = stmt.getAsObject().id;
+      stmt.free();
+      if (id == null) {
+        id = db.createAttrValue(dim, name);
+      }
+      attrCache.set(key, id);
+      return id;
+    };
+
+    let appliedTags = 0;
+    let appliedAttrs = 0;
+    for (const f of manifest.files) {
+      const mediaId = nameToMediaId[f.name];
+      if (!mediaId) continue;
+      // 应用 tags
+      if (Array.isArray(f.tags)) {
+        const tagIds = [];
+        for (const pathArr of f.tags) {
+          const tid = resolveTagPath(pathArr);
+          if (tid != null) tagIds.push(tid);
+        }
+        if (tagIds.length > 0) {
+          // 用数字 ID 直接挂接（不走 addTagsToMedia 的名称路径）
+          for (const tid of tagIds) {
+            dbObj.run('INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)', [mediaId, tid]);
+            appliedTags++;
+          }
+        }
+      }
+      // 应用 attrs
+      if (f.attrs && typeof f.attrs === 'object') {
+        const attrUpdate = {};
+        for (const [dim, name] of Object.entries(f.attrs)) {
+          const vid = resolveAttrValue(dim, name);
+          if (vid != null) attrUpdate[dim] = vid;
+        }
+        if (Object.keys(attrUpdate).length > 0) {
+          db.updateMediaAttrs([mediaId], attrUpdate);
+          appliedAttrs++;
+        }
+      }
+    }
+    db.saveDb();
+    logStep('apply-manifest: done', { appliedTags, appliedAttrs });
+    return { ok: true, appliedTags, appliedAttrs };
   });
 
   ipcMain.handle('media:delete', (event, ids) => {
@@ -869,9 +1361,14 @@ function registerIpcHandlers() {
 
   // --- Slideshow ---
 
-  ipcMain.handle('slideshow:media', (event, { tagIds, attrs } = {}) => {
+  ipcMain.handle('slideshow:media', (event, { tagIds, attrs, excludeTagIds, excludeAttrs } = {}) => {
     if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
-    const rows = db.listMedia({ tagIds: tagIds || [], attrs: attrs || {} });
+    const rows = db.listMedia({
+      tagIds: tagIds || [],
+      attrs: attrs || {},
+      excludeTagIds: excludeTagIds || [],
+      excludeAttrs: excludeAttrs || {},
+    });
     return { ok: true, media: rows };
   });
 }

@@ -4,7 +4,7 @@ import { confirmAction } from '../helpers';
 import { ATTR_META } from './ImportAttrsDialog';
 
 export default function AttrManageDialog({ onClose }) {
-  const { attrs, attrDefaults, createAttrValue, renameAttrValue, deleteAttrValue } = useStore();
+  const { attrs, attrDefaults, createAttrValue, renameAttrValue, deleteAttrValue, excludeAttrFilter, setExcludeAttrFilter } = useStore();
   const [dim, setDim] = useState('type');
   const [newName, setNewName] = useState('');
   const [editingId, setEditingId] = useState(null);
@@ -88,6 +88,13 @@ export default function AttrManageDialog({ onClose }) {
                 <>
                   <span className="attr-value-count">{v.count}</span>
                   <span className="attr-value-actions">
+                    <button
+                      className={excludeAttrFilter[dim] === v.id ? 'eye active' : 'eye'}
+                      title={excludeAttrFilter[dim] === v.id
+                        ? '取消排除：恢复显示该属性值的媒体'
+                        : '不显示该属性值的媒体'}
+                      onClick={() => setExcludeAttrFilter(dim, excludeAttrFilter[dim] === v.id ? null : v.id)}
+                    >👁</button>
                     <button
                       title="重命名"
                       onClick={() => { setEditingId(v.id); setEditValue(v.name); }}

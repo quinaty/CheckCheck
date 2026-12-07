@@ -733,7 +733,7 @@ function removeTagFromMedia(mediaIds, tagId) {
 
 // ---- Filtered media list (tag ids + attribute values + media type) ----
 
-function listMedia({ tagIds = [], attrs = {}, type = null } = {}) {
+function listMedia({ tagIds = [], attrs = {}, type = null, excludeTagIds = [], excludeAttrs = {} } = {}) {
   const dims = ATTR_DIMENSIONS.filter((d) => attrs[d]);
   const attrClauses = dims.map((d) => `m.attr_${d}_id = ?`);
   const attrParams = dims.map((d) => attrs[d]);
@@ -743,6 +743,17 @@ function listMedia({ tagIds = [], attrs = {}, type = null } = {}) {
   if (type) {
     extraClauses.push('m.type = ?');
     extraParams.push(type);
+  }
+  // 排除过滤：不显示带有任意指定 tag / 属性值的媒体
+  const exDims = ATTR_DIMENSIONS.filter((d) => excludeAttrs[d]);
+  for (const d of exDims) {
+    extraClauses.push(`m.attr_${d}_id IS NOT ?`);
+    extraParams.push(excludeAttrs[d]);
+  }
+  if (excludeTagIds && excludeTagIds.length > 0) {
+    const ph = excludeTagIds.map(() => '?').join(',');
+    extraClauses.push(`m.id NOT IN (SELECT media_id FROM media_tags WHERE tag_id IN (${ph}))`);
+    extraParams.push(...excludeTagIds);
   }
   // A group's cover is always its first child. Returning the child id lets the
   // grid change the image URL when reordering changes which child comes first.

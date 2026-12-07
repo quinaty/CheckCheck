@@ -75,6 +75,14 @@ function hasKey() {
   return derivedKey !== null;
 }
 
+/**
+ * 返回当前解锁后的主密钥（仅内存，不落盘）。
+ * 用于「导出加密数据时密码留空 = 用主密码」的场景。
+ */
+function getKey() {
+  return derivedKey;
+}
+
 function ensureKey() {
   if (!derivedKey) throw new Error('NOT_UNLOCKED');
   return derivedKey;
@@ -148,6 +156,7 @@ module.exports = {
   setKey,
   clearKey,
   hasKey,
+  getKey,
   ensureKey,
   encryptBuffer,
   decryptBuffer,

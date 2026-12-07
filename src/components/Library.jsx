@@ -12,6 +12,9 @@ import HelpDialog from './HelpDialog';
 import SettingsDialog from './SettingsDialog';
 import ImportAttrsDialog, { ATTR_META } from './ImportAttrsDialog';
 import AttrManageDialog from './AttrManageDialog';
+import ExportDialog from './ExportDialog';
+import MedbagPasswordDialog from './MedbagPasswordDialog';
+import ManifestChoiceDialog from './ManifestChoiceDialog';
 
 const api = window.api;
 
@@ -19,7 +22,7 @@ export default function Library() {
   const {
     media, tags, selectedIds, activeTagIds, loading,
     loadMedia, loadTags, loadConfig, toggleSelect, selectRange, clearSelection,
-    selectAll, deleteSelected, removeSelected, updateSettings, settings,
+    selectAll, deleteSelected, removeSelected, exportMedia, updateSettings, settings,
     createGroup, splitGroups, mergeGroups,
     attrs, attrDefaults, attrFilter, loadAttrs, createAttrValue, setAttrFilter, clearAttrFilter,
     typeFilter, typeCounts, setTypeFilter,
@@ -32,10 +35,14 @@ export default function Library() {
   const [showHelp, setShowHelp] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showAttrManage, setShowAttrManage] = useState(false);
+  const [showExport, setShowExport] = useState(false);
   const [viewerItem, setViewerItem] = useState(null);
   const [notice, setNotice] = useState('');
   const [pendingImport, setPendingImport] = useState(null); // paths awaiting attribute selection
+  const [pendingBag, setPendingBag] = useState(null); // .medbag path awaiting password
+  const [bagManifest, setBagManifest] = useState(null); // { manifest, choice, paths } 三态选择框
   const fileInputRef = useRef(null);
+  const pendingManifestRef = useRef(null); // { manifest, fileName } —— 等 importPaths 完成后应用
 
   useEffect(() => {
     loadConfig();
@@ -100,6 +107,31 @@ export default function Library() {
         setPendingDup(res.pending);
       }
       await Promise.all([loadMedia(), loadTags()]);
+
+      // 如果是从 medbag 解密导入且用户选了「同步元数据」，在入库后应用 manifest。
+      const pending = pendingManifestRef.current;
+      if (pending && res.imported && res.imported.length > 0) {
+        pendingManifestRef.current = null;
+        try {
+          const nameToMediaId = {};
+          for (const r of res.imported) {
+            if (r && r.id && r.original_name) nameToMediaId[r.original_name] = r.id;
+          }
+          const applyRes = await api.applyManifest({
+            manifest: pending.manifest,
+            nameToMediaId,
+          });
+          if (applyRes && applyRes.ok) {
+            parts.push(`已同步 tag/属性（${applyRes.appliedTags} 个 tag，${applyRes.appliedAttrs} 条属性）`);
+            setNotice(parts.join('，'));
+            await Promise.all([loadMedia(), loadTags(), loadAttrs()]);
+          } else {
+            setNotice('元数据同步失败：' + ((applyRes && applyRes.error) || '未知错误'));
+          }
+        } catch (e) {
+          setNotice('元数据同步出错：' + (e?.message || e));
+        }
+      }
     } catch (e) {
       setNotice('导入出错: ' + (e?.message || e));
     }
@@ -134,6 +166,70 @@ export default function Library() {
     e.preventDefault();
     setDropActive(false);
   };
+  const isMedbag = (p) => typeof p === 'string' && p.toLowerCase().endsWith('.medbag');
+
+  // 把选/拖到的路径分为 medbag 与普通文件；medbag 单独走密码框流程。
+  const routeImportPaths = (paths) => {
+    const bags = paths.filter(isMedbag);
+    const normal = paths.filter((p) => !isMedbag(p));
+    if (bags.length > 0) {
+      // 一次只处理一个 medbag（取第一个），其余忽略并提示。
+      setPendingBag(bags[0]);
+      if (bags.length > 1) setNotice(`一次只能导入一个加密包，已选择 ${bags[0]}`);
+    }
+    if (normal.length > 0) {
+      setPendingImport(normal);
+    }
+  };
+
+  const runImportBag = async (password) => {
+    const bagPath = pendingBag;
+    setPendingBag(null);
+    if (!bagPath) return;
+    setNotice('正在解密加密数据…');
+    const res = await api.importBag({ bagPath, password });
+    if (!res || !res.ok) {
+      setNotice('导入失败：' + ((res && res.error) || '未知错误'));
+      return;
+    }
+    const paths = res.paths || [];
+    if (paths.length === 0) {
+      const reasons = (res.skipped || []).map((s) => s.reason);
+      setNotice('没有可导入的文件' + (reasons.length ? '：' + [...new Set(reasons)].join('；') : ''));
+      return;
+    }
+    // 如果包里含 manifest（tag/属性元数据），先弹三态选择框，再走标准导入。
+    if (res.manifest && Array.isArray(res.manifest.files) && res.manifest.files.length > 0) {
+      setBagManifest({
+        manifest: res.manifest,
+        paths,
+        fileName: bagPath.split(/[\\/]/).pop(),
+        fileCount: paths.length,
+      });
+      return;
+    }
+    // 与普通导入完全一致：弹「预览 + 填写属性」对话框，确认后再走 importPaths（含相似去重）。
+    setNotice(`已解密 ${paths.length} 个文件，请确认属性后入库`);
+    setPendingImport(paths);
+  };
+
+  // 用户在三态框里做了选择后：把 paths 放进 pendingImport，并把 manifest 暂存供 importPaths 完成后应用。
+  const onManifestChoice = async (choice) => {
+    const bag = bagManifest;
+    setBagManifest(null);
+    if (!bag) return;
+    if (choice === 'cancel') {
+      setNotice('已取消导入加密数据');
+      return;
+    }
+    if (choice === 'sync') {
+      // 暂存，等 importPaths 完成后按 name->id 应用 manifest。
+      pendingManifestRef.current = { manifest: bag.manifest, fileName: bag.fileName };
+    }
+    setNotice(`已解密 ${bag.paths.length} 个文件，请确认属性后入库`);
+    setPendingImport(bag.paths);
+  };
+
   const onDrop = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -144,7 +240,7 @@ export default function Library() {
       setNotice('未能获取文件路径：请确认拖入的是文件（而非文件夹）');
       return;
     }
-    setPendingImport(paths);
+    routeImportPaths(paths);
   };
 
   const onPickFiles = (e) => {
@@ -152,7 +248,7 @@ export default function Library() {
     const paths = files.map(resolvePath).filter(Boolean);
     e.target.value = '';
     if (paths.length === 0) return;
-    setPendingImport(paths);
+    routeImportPaths(paths);
   };
 
   // ---- Slideshow ----
@@ -234,10 +330,13 @@ export default function Library() {
           multiple
           hidden
           onChange={onPickFiles}
-          accept="image/*,video/*"
+          accept="image/*,video/*,.medbag"
         />
         <button className="ghost" onClick={() => setShowSlideSettings(true)} disabled={media.length === 0}>
           ▶ 幻灯片
+        </button>
+        <button className="ghost" onClick={() => setShowExport(true)} disabled={media.length === 0}>
+          ⬇ 导出
         </button>
         <button className="ghost" onClick={() => setShowSettings(true)}>⚙ 设置</button>
         <button className="ghost" onClick={() => setShowHelp(true)}>? 使用说明</button>
@@ -421,6 +520,45 @@ export default function Library() {
       {showSettings && <SettingsDialog onClose={() => setShowSettings(false)} />}
 
       {showAttrManage && <AttrManageDialog onClose={() => setShowAttrManage(false)} />}
+
+      {showExport && (
+        <ExportDialog
+          selectedCount={selectedIds.length}
+          filteredCount={media.length}
+          onClose={() => setShowExport(false)}
+          onChoose={async (scope, mode, password, includeMeta) => {
+            setShowExport(false);
+            const targetDir = await api.chooseExportDir();
+            if (!targetDir) return;
+            setNotice('正在导出…');
+            const res = await exportMedia(targetDir, mode, password, scope, includeMeta);
+            if (!res || !res.ok) {
+              setNotice('导出失败：' + ((res && res.error) || '未知错误'));
+              return;
+            }
+            const label = mode === 'zip' ? '压缩包' : mode === 'encrypted' ? '加密数据' : '文件夹';
+            const bits = [`已导出${label} ${res.count || (res.exported || []).length} 个媒体`];
+            if (res.failed && res.failed.length) bits.push(`${res.failed.length} 个失败`);
+            setNotice(bits.join('，') + '：' + res.path);
+          }}
+        />
+      )}
+
+      {pendingBag && (
+        <MedbagPasswordDialog
+          fileName={pendingBag.split(/[\\/]/).pop()}
+          onSubmit={runImportBag}
+          onCancel={() => setPendingBag(null)}
+        />
+      )}
+
+      {bagManifest && (
+        <ManifestChoiceDialog
+          fileName={bagManifest.fileName}
+          fileCount={bagManifest.fileCount}
+          onChoice={onManifestChoice}
+        />
+      )}
 
       {pendingImport && (
         <ImportAttrsDialog

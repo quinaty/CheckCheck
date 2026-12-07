@@ -6,6 +6,7 @@ export default function TagSidebar() {
   const {
     tags, activeTagIds, toggleTagFilter, setTagFilter, clearTagFilter, media, selectedIds,
     createTag, renameTag, deleteTag, addTagsToSelected,
+    excludeTagIds, setExcludeTagFilter,
   } = useStore();
 
   const [newTag, setNewTag] = useState('');
@@ -125,29 +126,38 @@ export default function TagSidebar() {
       </div>
       <div className="tag-list">
         <div
-          className={'tag-item' + (activeTagIds.length === 0 ? ' active' : '')}
+          className={'tag-item' + (activeTagIds.length === 0 && excludeTagIds.length === 0 ? ' active' : '')}
           onClick={clearTagFilter}
         >
           全部
           <span className="count">{media.length}</span>
         </div>
 
-        {flat.map((t) => (
+        {flat.map((t) => {
+          const inActive = activeTagIds.includes(t.id);
+          const inExclude = excludeTagIds.includes(t.id);
+          const cls = inActive
+            ? ' active'
+            : inExclude ? ' excluded' : '';
+          return (
           <div
             key={t.id}
-            className={'tag-item' + (activeTagIds.includes(t.id) ? ' active' : '')}
+            className={'tag-item' + cls}
             style={{ paddingLeft: 10 + t.depth * 16 }}
             title={selectedIds.length > 0
               ? `为选中的 ${selectedIds.length} 项添加 tag「${t.name}」`
-              : `按 tag「${t.name}」筛选`}
+              : `只显示带 tag「${t.name}」的媒体（Alt 多选；点右侧眼睛=不显示）`}
             onClick={(e) => {
               if (editingId === t.id) return;
               if (selectedIds.length > 0) {
                 addTagsToSelected([t.id]);
-              } else if (e.ctrlKey || e.metaKey) {
-                toggleTagFilter(t.id);
+                return;
+              }
+              // Alt 快捷多选过滤（点击 tag 项本身）
+              if (e.altKey || e.ctrlKey || e.metaKey) {
+                toggleTagFilter(t.id, false);
               } else {
-                setTagFilter(t.id);
+                setTagFilter(t.id, false);
               }
             }}
           >
@@ -193,6 +203,11 @@ export default function TagSidebar() {
                 <span className="count">{t.count}</span>
                 <span className="tag-actions">
                   <button
+                    className={inExclude ? 'eye active' : 'eye'}
+                    title={inExclude ? '取消排除：恢复显示带该 tag 的媒体' : '不显示带该 tag 的媒体（Alt 多选）'}
+                    onClick={(e) => { e.stopPropagation(); setExcludeTagFilter(t.id, e.altKey); }}
+                  >👁</button>
+                  <button
                     title="重命名"
                     onClick={(e) => { e.stopPropagation(); startEdit(t); }}
                   >✎</button>
@@ -204,7 +219,8 @@ export default function TagSidebar() {
               </>
             )}
           </div>
-        ))}
+          );
+        })}
 
         {tags.length === 0 && (
           <div className="tag-empty">暂无 tag</div>

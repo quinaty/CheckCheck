@@ -19,6 +19,8 @@ export const useStore = create((set, get) => ({
   selectedIds: [],
   activeTagIds: [],
   attrFilter: {}, // { subject: valueId, style: valueId, ... }
+  excludeTagIds: [],
+  excludeAttrFilter: {}, // { subject: valueId, style: valueId, ... }
   typeFilter: null, // 'image' | 'gif' | 'video' | 'group' | null
   typeCounts: { image: 0, gif: 0, video: 0, group: 0 },
 
@@ -38,9 +40,15 @@ export const useStore = create((set, get) => ({
   },
 
   loadMedia: async () => {
-    const { activeTagIds, attrFilter, typeFilter } = get();
+    const { activeTagIds, attrFilter, typeFilter, excludeTagIds, excludeAttrFilter } = get();
     set({ loading: true });
-    const res = await api.listMedia({ tagIds: activeTagIds, attrs: attrFilter, type: typeFilter });
+    const res = await api.listMedia({
+      tagIds: activeTagIds,
+      attrs: attrFilter,
+      type: typeFilter,
+      excludeTagIds,
+      excludeAttrs: excludeAttrFilter,
+    });
     if (res.ok) {
       const byType = { image: 0, gif: 0, video: 0, group: 0 };
       for (const row of res.counts || []) byType[row.type] = row.count;
@@ -114,7 +122,16 @@ export const useStore = create((set, get) => ({
     if (res.ok) set({ tags: res.tags });
   },
 
-  toggleTagFilter: (tagId) => {
+  toggleTagFilter: (tagId, exclude = false) => {
+    if (exclude) {
+      const { excludeTagIds } = get();
+      const next = excludeTagIds.includes(tagId)
+        ? excludeTagIds.filter((id) => id !== tagId)
+        : [...excludeTagIds, tagId];
+      set({ excludeTagIds: next });
+      get().loadMedia();
+      return;
+    }
     const { activeTagIds } = get();
     const next = activeTagIds.includes(tagId)
       ? activeTagIds.filter((id) => id !== tagId)
@@ -123,14 +140,46 @@ export const useStore = create((set, get) => ({
     get().loadMedia();
   },
 
-  // Set a single tag as the only active filter (Ctrl is required to multi-select)
-  setTagFilter: (tagId) => {
+  setTagFilter: (tagId, exclude = false) => {
+    if (exclude) {
+      set({ excludeTagIds: [tagId] });
+      get().loadMedia();
+      return;
+    }
     set({ activeTagIds: [tagId] });
     get().loadMedia();
   },
 
   clearTagFilter: () => {
-    set({ activeTagIds: [] });
+    set({ activeTagIds: [], excludeTagIds: [] });
+    get().loadMedia();
+  },
+
+  // 眼睛按钮：切换 tag 的排除过滤。multi=true（Alt）时累加多个排除项，否则只排除这一项。
+  setExcludeTagFilter: (tagId, multi = false) => {
+    const { excludeTagIds } = get();
+    const exists = excludeTagIds.includes(tagId);
+    let next;
+    if (exists) {
+      next = excludeTagIds.filter((id) => id !== tagId);
+    } else {
+      next = multi ? [...excludeTagIds, tagId] : [tagId];
+    }
+    set({ excludeTagIds: next });
+    get().loadMedia();
+  },
+
+  // 属性排除过滤：按维度设置被排除的属性值（某维度只允许排除一个值）
+  setExcludeAttrFilter: (dimension, valueId) => {
+    const next = { ...get().excludeAttrFilter };
+    if (valueId) next[dimension] = valueId;
+    else delete next[dimension];
+    set({ excludeAttrFilter: next });
+    get().loadMedia();
+  },
+
+  clearExcludeAttrFilter: () => {
+    set({ excludeAttrFilter: {} });
     get().loadMedia();
   },
 
@@ -204,6 +253,30 @@ export const useStore = create((set, get) => ({
     await get().loadMedia();
     await get().loadTags();
     return res;
+  },
+
+  // 导出：解密写盘到指定目录，库中数据保留（与 removeSelected 不同）。
+  // scope = 'selected' 导出选中媒体；'filter' 导出符合当前筛选条件的全部媒体。
+  // mode = 'folder' | 'zip' | 'encrypted'；encrypted 时需 password。
+  // includeMeta = true 时在 zip / medbag 内附 manifest.json（tag + 属性元数据）。
+  exportMedia: async (targetDir, mode, password, scope = 'selected', includeMeta = false) => {
+    const s = get();
+    const payload = { targetDir, includeMeta };
+    payload.asZip = mode === 'zip';
+    payload.asEncrypted = mode === 'encrypted';
+    if (mode === 'encrypted') payload.password = password;
+    if (scope === 'selected' && s.selectedIds.length > 0) {
+      payload.ids = s.selectedIds;
+    } else {
+      payload.filter = {
+        tagIds: s.activeTagIds,
+        attrs: s.attrFilter,
+        type: s.typeFilter,
+        excludeTagIds: s.excludeTagIds,
+        excludeAttrs: s.excludeAttrFilter,
+      };
+    }
+    return api.exportMedia(payload);
   },
 
   // ---- Ordered groups ----
