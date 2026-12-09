@@ -113,86 +113,123 @@ function transcodeToMp4(srcPath, destPath) {
 }
 
 /**
- * 探测视频开头黑屏段的结束时间（秒）。
- * 用 ffmpeg 的 blackdetect 滤镜，扫描前 maxScanSeconds 秒；若开头不是黑屏，返回 0。
- * 返回值：黑屏结束时间（秒，可能为小数）；探测失败时返回 0（fallback 取第一帧）。
+ * 获取视频时长（秒）。解析 ffmpeg -i 输出的 Duration 行。
  */
-function detectLeadingBlackEnd(srcPath, maxScanSeconds) {
+function probeDuration(srcPath) {
   const ffmpegPath = getFfmpegPath();
   if (!ffmpegPath) return Promise.resolve(0);
-  const limit = maxScanSeconds || 30;
+  return new Promise((resolve) => {
+    const proc = spawn(ffmpegPath, ['-hide_banner', '-i', srcPath], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', () => resolve(0));
+    proc.on('close', () => {
+      // Duration: 00:03:42.17
+      const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(stderr);
+      if (!m) return resolve(0);
+      const h = parseInt(m[1], 10);
+      const mi = parseInt(m[2], 10);
+      const s = parseFloat(m[3]);
+      resolve(h * 3600 + mi * 60 + s);
+    });
+  });
+}
 
+/**
+ * 抽取视频多个时间点的帧，返回每帧的文件路径 + 平均亮度（0-255）。
+ * 采样点覆盖视频前 50% 的部分（封面通常不应该取最后一段）。
+ */
+function extractSampleFrames(srcPath, tmpDir, maxSide) {
+  const ffmpegPath = getFfmpegPath();
+  if (!ffmpegPath) return Promise.resolve([]);
+
+  return probeDuration(srcPath).then((dur) => {
+    // 采 5 个点：0.5s, 2s, 5s, 10s, 20s（如果视频够长）
+    const candidates = [0.5, 2, 5, 10, 20];
+    // 只保留时长内的点，且不超过 dur * 0.5
+    const points = candidates.filter((t) => t < Math.max(1, dur * 0.6));
+    if (points.length === 0) points.push(0); // 极短视频
+
+    const jobs = points.map((t, idx) => {
+      const framePath = path.join(tmpDir, `frame_${idx}.jpg`);
+      return new Promise((resolveJob) => {
+        const proc = spawn(ffmpegPath, [
+          '-v', 'error', '-y',
+          '-ss', String(t),
+          '-i', srcPath,
+          '-frames:v', '1',
+          '-vf', `scale='min(${maxSide || 400},iw)':-2`,
+          '-q:v', '3',
+          framePath,
+        ]);
+        proc.on('error', () => resolveJob(null));
+        proc.on('close', (code) => {
+          if (code === 0 && fs.existsSync(framePath) && fs.statSync(framePath).size > 0) {
+            resolveJob({ path: framePath, time: t });
+          } else {
+            resolveJob(null);
+          }
+        });
+      });
+    });
+    return Promise.all(jobs);
+  });
+}
+
+/**
+ * 用 ffmpeg 的 signalstats 计算一帧的平均亮度（YAVG）。
+ * 返回 0-255 的亮度值，失败返回 0。
+ */
+function computeBrightness(framePath) {
+  const ffmpegPath = getFfmpegPath();
+  if (!ffmpegPath) return Promise.resolve(0);
   return new Promise((resolve) => {
     const proc = spawn(ffmpegPath, [
-      '-v', 'info',
-      '-i', srcPath,
-      '-vf', `blackdetect=d=0.1:pix_th=0.10`,
-      '-t', String(limit),
-      '-an',
-      '-f', 'null',
-      '-',
+      '-v', 'info', '-i', framePath,
+      '-vf', "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+      '-f', 'null', '-',
     ], { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     proc.stderr.on('data', (d) => { stderr += d.toString(); });
     proc.on('error', () => resolve(0));
     proc.on('close', () => {
-      // 解析形如：[blackdetect] black_start:0 black_end:3.42 duration:3.42
-      const m = /black_start:([\d.]+)\s+black_end:([\d.]+)/.exec(stderr);
-      if (!m) return resolve(0);
-      const start = parseFloat(m[1]);
-      const end = parseFloat(m[2]);
-      // 只关心「从 0 开始的黑屏段」：如果第一段黑屏不是从 0 开始，说明开头就是正常帧
-      if (start > 0.5) return resolve(0);
-      resolve(end);
+      const m = /YAVG=([\d.]+)/.exec(stderr);
+      resolve(m ? parseFloat(m[1]) : 0);
     });
   });
 }
 
 /**
  * Write the first non-black frame to a JPEG.
- * 先 seek 到黑屏段结束位置再取帧，避免前几秒黑屏的视频抽出黑屏缩略图。
- * Reading from a real file (not a pipe) lets ffmpeg seek, which is required
- * when the moov atom is at the end.
+ * 抽取前 5 个时间点的帧，挑亮度最高的那一帧作为封面——
+ * 比「blackdetect + 单次 seek」鲁棒得多，能应对很暗但不是纯黑的开头。
  */
 async function extractFirstFrame(srcPath, destPath, maxSide) {
-  // 第一步：探测开头黑屏段结束时间
-  const blackEnd = await detectLeadingBlackEnd(srcPath, 30);
-  // seek 位置：黑屏结束后再多挪 0.3s，避免刚好跨在黑帧边界
-  const seekPoint = blackEnd > 0.5 ? blackEnd + 0.3 : 0.5;
-
   const ffmpegPath = getFfmpegPath();
   if (!ffmpegPath) return false;
 
-  return new Promise((resolve) => {
-    const proc = spawn(ffmpegPath, [
-      '-v', 'error', '-y',
-      '-ss', String(seekPoint),
-      '-i', srcPath,
-      '-frames:v', '1',
-      '-vf', `scale='min(${maxSide || 400},iw)':-2`,
-      '-q:v', '3',
-      destPath,
-    ]);
-    proc.on('error', () => resolve(false));
-    proc.on('close', (code) => {
-      if (code === 0 && fs.existsSync(destPath) && fs.statSync(destPath).size > 0) {
-        return resolve(true);
-      }
-      // 取帧失败（可能 seek 点超出时长），fallback 取第一帧
-      const retry = spawn(ffmpegPath, [
-        '-v', 'error', '-y',
-        '-i', srcPath,
-        '-frames:v', '1',
-        '-vf', `scale='min(${maxSide || 400},iw)':-2`,
-        '-q:v', '3',
-        destPath,
-      ]);
-      retry.on('error', () => resolve(false));
-      retry.on('close', (c2) => {
-        resolve(c2 === 0 && fs.existsSync(destPath) && fs.statSync(destPath).size > 0);
-      });
-    });
-  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mtm-thumb-'));
+  try {
+    const frames = (await extractSampleFrames(srcPath, tmpDir, maxSide)).filter(Boolean);
+    if (frames.length === 0) return false;
+
+    // 计算每帧亮度，挑最高的
+    const scored = [];
+    for (const f of frames) {
+      const bright = await computeBrightness(f.path);
+      scored.push({ ...f, bright });
+    }
+    scored.sort((a, b) => b.bright - a.bright);
+    const best = scored[0];
+
+    // 把亮度最高的帧复制到 destPath
+    fs.copyFileSync(best.path, destPath);
+    return fs.existsSync(destPath) && fs.statSync(destPath).size > 0;
+  } catch {
+    return false;
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
 }
 
 module.exports = {
@@ -203,5 +240,5 @@ module.exports = {
   needsTranscode,
   transcodeToMp4,
   extractFirstFrame,
-  detectLeadingBlackEnd,
+  probeDuration,
 };
