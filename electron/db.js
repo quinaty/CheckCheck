@@ -201,10 +201,17 @@ async function initDatabase(filePath) {
 
   // Migration: drop old attribute dimensions (type/work/author). sql.js cannot
   // ALTER TABLE DROP COLUMN, so we null the references and delete the values.
+  // 新库根本没有这些列，必须先检测再 UPDATE，否则会报「no such column」。
   db.run("DELETE FROM attr_values WHERE dimension IN ('type','work','author')");
-  db.run('UPDATE media SET attr_type_id = NULL WHERE attr_type_id IS NOT NULL');
-  db.run('UPDATE media SET attr_work_id = NULL WHERE attr_work_id IS NOT NULL');
-  db.run('UPDATE media SET attr_author_id = NULL WHERE attr_author_id IS NOT NULL');
+  if (columns.includes('attr_type_id')) {
+    db.run('UPDATE media SET attr_type_id = NULL WHERE attr_type_id IS NOT NULL');
+  }
+  if (columns.includes('attr_work_id')) {
+    db.run('UPDATE media SET attr_work_id = NULL WHERE attr_work_id IS NOT NULL');
+  }
+  if (columns.includes('attr_author_id')) {
+    db.run('UPDATE media SET attr_author_id = NULL WHERE attr_author_id IS NOT NULL');
+  }
 
   saveDb();
   ensureAttrDefaults();
