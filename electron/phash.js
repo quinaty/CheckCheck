@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 
 // ffmpeg-static resolves the bundled ffmpeg binary path
 const { getFfmpegPath } = require('./ffmpeg');
+const { detectLeadingBlackEnd } = require('./videoFix');
 const ffmpegPath = getFfmpegPath();
 
 const HASH_SIZE = 8; // 8x8 = 64 bits
@@ -251,12 +252,17 @@ async function hashVideo(filePath) {
   const framePath = path.join(tmpDir, 'frame.png');
 
   try {
+    // 先探测开头黑屏段，seek 到非黑屏位置再哈希——避免前几秒黑屏的视频
+    // 抽取出一张全黑帧，与另一张同样前几秒黑屏的视频误判为相似
+    const blackEnd = await detectLeadingBlackEnd(filePath, 30);
+    const seekPoint = blackEnd > 0.5 ? blackEnd + 0.3 : 1;
+
     await new Promise((resolve, reject) => {
       const proc = spawn(
         ffmpegPath,
         [
           '-y',
-          '-ss', '1', // seek to 1 second
+          '-ss', String(seekPoint),
           '-i', filePath,
           '-frames:v', '1',
           '-vf', 'scale=320:-1',

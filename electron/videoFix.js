@@ -113,16 +113,60 @@ function transcodeToMp4(srcPath, destPath) {
 }
 
 /**
- * Write the first frame to a JPEG. Reading from a real file (not a pipe) lets
- * ffmpeg seek, which is required when the moov atom is at the end.
+ * 探测视频开头黑屏段的结束时间（秒）。
+ * 用 ffmpeg 的 blackdetect 滤镜，扫描前 maxScanSeconds 秒；若开头不是黑屏，返回 0。
+ * 返回值：黑屏结束时间（秒，可能为小数）；探测失败时返回 0（fallback 取第一帧）。
  */
-function extractFirstFrame(srcPath, destPath, maxSide) {
+function detectLeadingBlackEnd(srcPath, maxScanSeconds) {
   const ffmpegPath = getFfmpegPath();
-  if (!ffmpegPath) return Promise.resolve(false);
+  if (!ffmpegPath) return Promise.resolve(0);
+  const limit = maxScanSeconds || 30;
+
+  return new Promise((resolve) => {
+    const proc = spawn(ffmpegPath, [
+      '-v', 'info',
+      '-i', srcPath,
+      '-vf', `blackdetect=d=0.1:pix_th=0.10`,
+      '-t', String(limit),
+      '-an',
+      '-f', 'null',
+      '-',
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', () => resolve(0));
+    proc.on('close', () => {
+      // 解析形如：[blackdetect] black_start:0 black_end:3.42 duration:3.42
+      const m = /black_start:([\d.]+)\s+black_end:([\d.]+)/.exec(stderr);
+      if (!m) return resolve(0);
+      const start = parseFloat(m[1]);
+      const end = parseFloat(m[2]);
+      // 只关心「从 0 开始的黑屏段」：如果第一段黑屏不是从 0 开始，说明开头就是正常帧
+      if (start > 0.5) return resolve(0);
+      resolve(end);
+    });
+  });
+}
+
+/**
+ * Write the first non-black frame to a JPEG.
+ * 先 seek 到黑屏段结束位置再取帧，避免前几秒黑屏的视频抽出黑屏缩略图。
+ * Reading from a real file (not a pipe) lets ffmpeg seek, which is required
+ * when the moov atom is at the end.
+ */
+async function extractFirstFrame(srcPath, destPath, maxSide) {
+  // 第一步：探测开头黑屏段结束时间
+  const blackEnd = await detectLeadingBlackEnd(srcPath, 30);
+  // seek 位置：黑屏结束后再多挪 0.3s，避免刚好跨在黑帧边界
+  const seekPoint = blackEnd > 0.5 ? blackEnd + 0.3 : 0.5;
+
+  const ffmpegPath = getFfmpegPath();
+  if (!ffmpegPath) return false;
 
   return new Promise((resolve) => {
     const proc = spawn(ffmpegPath, [
       '-v', 'error', '-y',
+      '-ss', String(seekPoint),
       '-i', srcPath,
       '-frames:v', '1',
       '-vf', `scale='min(${maxSide || 400},iw)':-2`,
@@ -131,7 +175,22 @@ function extractFirstFrame(srcPath, destPath, maxSide) {
     ]);
     proc.on('error', () => resolve(false));
     proc.on('close', (code) => {
-      resolve(code === 0 && fs.existsSync(destPath) && fs.statSync(destPath).size > 0);
+      if (code === 0 && fs.existsSync(destPath) && fs.statSync(destPath).size > 0) {
+        return resolve(true);
+      }
+      // 取帧失败（可能 seek 点超出时长），fallback 取第一帧
+      const retry = spawn(ffmpegPath, [
+        '-v', 'error', '-y',
+        '-i', srcPath,
+        '-frames:v', '1',
+        '-vf', `scale='min(${maxSide || 400},iw)':-2`,
+        '-q:v', '3',
+        destPath,
+      ]);
+      retry.on('error', () => resolve(false));
+      retry.on('close', (c2) => {
+        resolve(c2 === 0 && fs.existsSync(destPath) && fs.statSync(destPath).size > 0);
+      });
     });
   });
 }
@@ -144,4 +203,5 @@ module.exports = {
   needsTranscode,
   transcodeToMp4,
   extractFirstFrame,
+  detectLeadingBlackEnd,
 };
