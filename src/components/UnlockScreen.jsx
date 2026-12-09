@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 const api = window.api;
 
@@ -8,6 +8,7 @@ export default function UnlockScreen({ onUnlock }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const inputRef = useRef(null);
 
   const submit = async (e) => {
     e?.preventDefault();
@@ -33,8 +34,13 @@ export default function UnlockScreen({ onUnlock }) {
         return;
       }
       setError((res && res.error) || '解锁失败');
+      // 密码错误：清空输入框并重新聚焦，方便直接重输
+      setPassword('');
+      if (inputRef.current) inputRef.current.focus();
     } catch (err) {
       setError(err?.message || String(err));
+      setPassword('');
+      if (inputRef.current) inputRef.current.focus();
     } finally {
       clearTimeout(timer);
       setBusy(false);
@@ -50,6 +56,7 @@ export default function UnlockScreen({ onUnlock }) {
         <div className="field">
           <label>主密码</label>
           <input
+            ref={inputRef}
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}

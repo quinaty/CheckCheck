@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { localFileUrl, localFileThumbUrl, isImagePath } from '../helpers';
 
 export const ATTR_META = [
@@ -113,6 +113,7 @@ export default function ImportAttrsDialog({
   values,
   defaults,
   onCreate,
+  manifestMeta = null,
   onConfirm,
   onCancel,
 }) {
@@ -135,8 +136,39 @@ export default function ImportAttrsDialog({
   });
   const [previewIdx, setPreviewIdx] = useState(0);
   const [makeGroup, setMakeGroup] = useState(false);
+  // 仅当导入来源是加密包且包内含 manifest 时，才提供「同步包内 tag/属性」选项（默认勾选）
+  const [syncManifest, setSyncManifest] = useState(true);
+  // 用户在导入预览里想剔除的 tag 路径（如 "风景 / 山"）—— 应用 manifest 时跳过这些路径
+  const [excludedTagPaths, setExcludedTagPaths] = useState(() => new Set());
   // 提交后立即卸载预览：<img>/<video> 会短暂占用本地文件，导致源文件删不掉
   const [closing, setClosing] = useState(false);
+
+  // 汇总 manifest 内所有媒体的 tag 路径（去重），用于展示「将要同步哪些 tag」
+  const manifestTagPaths = useMemo(() => {
+    const empty = { tags: [], attrsMap: new Map() };
+    if (!manifestMeta || !manifestMeta.manifest || !Array.isArray(manifestMeta.manifest.files)) return empty;
+    const set = new Set();
+    const attrsMap = new Map(); // dim -> Set(name)
+    for (const f of manifestMeta.manifest.files) {
+      if (Array.isArray(f.tags)) {
+        for (const pathArr of f.tags) {
+          if (Array.isArray(pathArr) && pathArr.length > 0) {
+            set.add(pathArr.join(' / '));
+          }
+        }
+      }
+      if (f.attrs && typeof f.attrs === 'object') {
+        for (const [dim, name] of Object.entries(f.attrs)) {
+          if (!attrsMap.has(dim)) attrsMap.set(dim, new Set());
+          attrsMap.get(dim).add(name);
+        }
+      }
+    }
+    return {
+      tags: Array.from(set).sort((a, b) => a.localeCompare(b, 'zh')),
+      attrsMap,
+    };
+  }, [manifestMeta]);
 
   const allChosen = ATTR_META.every(({ key }) => selected[key]);
 
@@ -210,6 +242,83 @@ export default function ImportAttrsDialog({
                 <span>导入后将本次文件按顺序建为一个有序组</span>
               </label>
             )}
+
+            {manifestMeta && (
+              <>
+                <label className="import-group-option">
+                  <input
+                    type="checkbox"
+                    checked={syncManifest}
+                    onChange={(e) => setSyncManifest(e.target.checked)}
+                  />
+                  <span>
+                    同步「{manifestMeta.fileName}」内附带的 tag 与属性信息
+                  </span>
+                </label>
+                {syncManifest && (
+                  <div
+                    className="manifest-preview"
+                    style={{
+                      marginTop: 6, padding: '6px 8px', borderRadius: 6,
+                      background: 'rgba(255,255,255,0.04)', fontSize: 12,
+                      color: '#aaa', lineHeight: 1.6,
+                    }}
+                  >
+                    {manifestTagPaths.tags.length > 0 && (
+                      <div>
+                        <strong style={{ color: '#8cf' }}>Tag（点击 chip 可剔除）：</strong>
+                        {manifestTagPaths.tags.map((t) => {
+                          const excluded = excludedTagPaths.has(t);
+                          return (
+                            <span
+                              key={t}
+                              onClick={() => {
+                                setExcludedTagPaths((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(t)) next.delete(t);
+                                  else next.add(t);
+                                  return next;
+                                });
+                              }}
+                              title={excluded ? '点击恢复同步此 tag' : '点击从此导入中剔除此 tag'}
+                              style={{
+                                display: 'inline-block', margin: '2px 4px 2px 0',
+                                padding: '1px 8px', borderRadius: 8,
+                                border: '1px solid',
+                                cursor: 'pointer',
+                                background: excluded ? '#3a2a2a' : 'transparent',
+                                borderColor: excluded ? '#a55' : '#355',
+                                color: excluded ? '#c66' : '#9cf',
+                                textDecoration: excluded ? 'line-through' : 'none',
+                              }}
+                            >
+                              {excluded ? '⊘ ' : ''}{t}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {manifestTagPaths.attrsMap.size > 0 && (
+                      <div style={{ marginTop: 4 }}>
+                        <strong style={{ color: '#8cf' }}>属性：</strong>
+                        {Array.from(manifestTagPaths.attrsMap.entries()).map(([dim, names]) => {
+                          const dimMeta = ATTR_META.find((d) => d.key === dim);
+                          const label = dimMeta ? dimMeta.label : dim;
+                          return (
+                            <span key={dim} style={{ marginRight: 8 }}>
+                              {label}：{Array.from(names).join('、')}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {manifestTagPaths.tags.length === 0 && manifestTagPaths.attrsMap.size === 0 && (
+                      <div>（包内未附带任何 tag 或属性）</div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
 
@@ -223,7 +332,8 @@ export default function ImportAttrsDialog({
               } catch {}
               setClosing(true);
               // 等预览元素真正卸载、释放文件句柄后再开始导入
-              setTimeout(() => onConfirm(selected, makeGroup), 80);
+              const excluded = Array.from(excludedTagPaths);
+              setTimeout(() => onConfirm(selected, makeGroup, syncManifest, excluded), 80);
             }}
           >
             开始导入

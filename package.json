@@ -1,6 +1,6 @@
 {
   "name": "checkcheck",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "CheckCheck - 加密图片/视频管理工具，支持标签、感知查重与有序组",
   "author": "quinaty",
   "main": "electron/main.js",

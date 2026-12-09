@@ -2,13 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 
 // 应用内密码输入框：替代 window.prompt，避免原生框关闭后丢键盘焦点。
 // onSubmit(password)：password 已 trim，留空字符串表示「使用主密码」。
-export default function MedbagPasswordDialog({ fileName, onSubmit, onCancel }) {
+// clearSignal：递增时清空输入框（用于密码错误后让用户重新输入）。
+export default function MedbagPasswordDialog({ fileName, clearSignal = 0, onSubmit, onCancel }) {
   const [password, setPassword] = useState('');
   const inputRef = useRef(null);
 
   useEffect(() => {
     if (inputRef.current) inputRef.current.focus();
   }, []);
+
+  // 收到新的 clearSignal 时：清空输入框并重新聚焦
+  useEffect(() => {
+    setPassword('');
+    if (inputRef.current) inputRef.current.focus();
+  }, [clearSignal]);
 
   const submit = () => onSubmit(password.trim());
 

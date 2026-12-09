@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld('api', {
   renameTag: (id, name) => ipcRenderer.invoke('tags:rename', id, name),
   deleteTag: (id) => ipcRenderer.invoke('tags:delete', id),
   getTagsForMedia: (mediaId) => ipcRenderer.invoke('tags:for-media', mediaId),
+  getTagsForMediaSet: (mediaIds) => ipcRenderer.invoke('tags:for-media-set', mediaIds),
   addTagsToMedia: (mediaIds, tagNames) => ipcRenderer.invoke('tags:add-to-media', mediaIds, tagNames),
   removeTagFromMedia: (mediaIds, tagId) => ipcRenderer.invoke('tags:remove-from-media', mediaIds, tagId),
 

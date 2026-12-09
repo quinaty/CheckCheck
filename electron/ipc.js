@@ -145,8 +145,28 @@ function tagIdToPath(tagId) {
   return path;
 }
 
+// 与 tagIdToPath 同一路径，但返回 [{ name, id }, ...] 供过滤使用
+function tagIdToPathWithIds(tagId) {
+  const path = [];
+  let cur = tagId;
+  const seen = new Set();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const stmt = db.getDb().prepare('SELECT id, name, parent_id FROM tags WHERE id = ?');
+    stmt.bind([cur]);
+    let row = null;
+    if (stmt.step()) row = stmt.getAsObject();
+    stmt.free();
+    if (!row) break;
+    path.unshift({ id: row.id, name: row.name });
+    cur = row.parent_id;
+  }
+  return path;
+}
+
 // 为导出的文件集合构建 manifest：{ files: [{ name, tags: [[...path], ...], attrs: { dim: name } }] }
-function buildManifest(decoded) {
+// excludeTagIds：导出时从 manifest 里剔除路径中任意一段属于该集合的 tag。
+function buildManifest(decoded, excludeTagIds = null) {
   const attrDims = db.ATTR_DIMENSIONS;
   const attrNameCache = {}; // { id: name }
   const attrNameOf = (id) => {
@@ -160,13 +180,19 @@ function buildManifest(decoded) {
     attrNameCache[id] = name;
     return name;
   };
+  const excludeSet = excludeTagIds && excludeTagIds.size > 0 ? excludeTagIds : null;
 
   const files = [];
   for (const d of decoded) {
     const row = d.row;
-    // row 是 db.getMediaById 返回的对象，含 attr_<dim>_id 与通过 join 拿到的 tags。
-    // 直接用 db 调用：
-    const tags = db.getTagsForMedia(row.id).map((t) => tagIdToPath(t.id));
+    // 直接用 db 调用：取 tag 路径，过滤掉用户排除的 tag。
+    const rawTags = db.getTagsForMedia(row.id).map((t) => tagIdToPathWithIds(t.id));
+    const keptTags = [];
+    for (const pathArr of rawTags) {
+      // 路径中任意一段命中排除集合 → 整段路径都不导出
+      if (excludeSet && pathArr.some((seg) => excludeSet.has(seg.id))) continue;
+      keptTags.push(pathArr.map((seg) => seg.name));
+    }
     const attrs = {};
     for (const dim of attrDims) {
       const col = `attr_${dim}_id`;
@@ -174,7 +200,7 @@ function buildManifest(decoded) {
       const name = attrNameOf(id);
       if (name) attrs[dim] = name;
     }
-    files.push({ name: d.name, tags, attrs });
+    files.push({ name: d.name, tags: keptTags, attrs });
   }
   return { version: 1, files };
 }
@@ -799,7 +825,7 @@ function registerIpcHandlers() {
   // 导出：把选中的媒体（或符合当前筛选条件的全部媒体）解密后写到指定目录
   // （文件夹）或打包成一个 zip（压缩包）。
   // 与「还原并移出」不同：导出只读不删，库中的记录与加密文件都保留。
-  ipcMain.handle('media:export', async (event, { ids, filter, targetDir, asZip, asEncrypted, password, includeMeta } = {}) => {
+  ipcMain.handle('media:export', async (event, { ids, filter, targetDir, asZip, asEncrypted, password, includeMeta, excludeTagIds } = {}) => {
     if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
     if (!targetDir) return { ok: false, error: '未选择导出目录' };
 
@@ -871,7 +897,10 @@ function registerIpcHandlers() {
       const entries = decoded.map((d) => ({ name: uniqueName(d.name), buffer: d.buffer }));
       if (includeMeta) {
         try {
-          const manifest = buildManifest(decoded);
+          const excludeSet = Array.isArray(excludeTagIds) && excludeTagIds.length > 0
+            ? new Set(excludeTagIds.map(Number))
+            : null;
+          const manifest = buildManifest(decoded, excludeSet);
           entries.push({
             name: 'manifest.json',
             buffer: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'),
@@ -1056,13 +1085,23 @@ function registerIpcHandlers() {
   });
 
   // 同步 .medbag 内的 manifest 元数据：按名称匹配 tag 路径 / 属性值，找不到则新建。
-  // 参数：{ manifest, nameToMediaId } —— manifest.files[i].name 对应 nameToMediaId[name] = 新入库 mediaId。
-  ipcMain.handle('media:apply-manifest', async (event, { manifest, nameToMediaId } = {}) => {
+  // 参数：{ manifest, nameToMediaId, excludeTagPaths }
+  //   - manifest.files[i].name 对应 nameToMediaId[name] = 新入库 mediaId
+  //   - excludeTagPaths：用户在导入预览里想剔除的 tag 路径（形如 "风景 / 山"），
+  //     匹配后跳过对应 tag 的应用。
+  ipcMain.handle('media:apply-manifest', async (event, { manifest, nameToMediaId, excludeTagPaths } = {}) => {
     if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
     if (!manifest || !Array.isArray(manifest.files) || !nameToMediaId) {
       return { ok: false, error: 'manifest 格式无效' };
     }
     const dbObj = db.getDb();
+
+    // 归一化：前端传的路径用 ' / ' 分隔，统一替换为 '/' 与 manifest 内部格式对齐
+    const excludeSet = new Set(
+      (Array.isArray(excludeTagPaths) ? excludeTagPaths : [])
+        .map((p) => String(p).split('/').map((s) => s.trim()).join('/'))
+        .filter((p) => p.length > 0),
+    );
 
     // tag 路径缓存：tagPathKey('父/子') -> tagId；按名称逐级匹配或新建。
     const tagPathCache = new Map();
@@ -1117,6 +1156,8 @@ function registerIpcHandlers() {
       if (Array.isArray(f.tags)) {
         const tagIds = [];
         for (const pathArr of f.tags) {
+          const key = Array.isArray(pathArr) ? pathArr.join('/') : '';
+          if (key && excludeSet.has(key)) continue; // 用户在导入预览里剔除的 tag
           const tid = resolveTagPath(pathArr);
           if (tid != null) tagIds.push(tid);
         }
@@ -1345,6 +1386,23 @@ function registerIpcHandlers() {
   ipcMain.handle('tags:for-media', (event, mediaId) => {
     if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
     return { ok: true, tags: db.getTagsForMedia(mediaId) };
+  });
+
+  // 批量：返回给定 mediaId 集合实际挂接的去重 tag 列表（含父路径信息由前端拼接）
+  ipcMain.handle('tags:for-media-set', (event, mediaIds) => {
+    if (!cryptoLib.hasKey()) return { ok: false, error: '未解锁' };
+    if (!Array.isArray(mediaIds) || mediaIds.length === 0) return { ok: true, tags: [] };
+    const stmt = db.getDb().prepare(`
+      SELECT DISTINCT t.id, t.name, t.parent_id
+      FROM tags t
+      JOIN media_tags mt ON t.id = mt.tag_id
+      WHERE mt.media_id IN (${mediaIds.map(() => '?').join(',')})
+    `);
+    stmt.bind(mediaIds);
+    const tags = [];
+    while (stmt.step()) tags.push(stmt.getAsObject());
+    stmt.free();
+    return { ok: true, tags };
   });
 
   ipcMain.handle('tags:add-to-media', (event, mediaIds, tagNames) => {

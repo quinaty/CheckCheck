@@ -14,7 +14,6 @@ import ImportAttrsDialog, { ATTR_META } from './ImportAttrsDialog';
 import AttrManageDialog from './AttrManageDialog';
 import ExportDialog from './ExportDialog';
 import MedbagPasswordDialog from './MedbagPasswordDialog';
-import ManifestChoiceDialog from './ManifestChoiceDialog';
 
 const api = window.api;
 
@@ -36,11 +35,14 @@ export default function Library() {
   const [showSettings, setShowSettings] = useState(false);
   const [showAttrManage, setShowAttrManage] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const [exportScopeTags, setExportScopeTags] = useState([]); // 将要被导出的媒体实际带的 tags（id/name/parent_id）
   const [viewerItem, setViewerItem] = useState(null);
   const [notice, setNotice] = useState('');
   const [pendingImport, setPendingImport] = useState(null); // paths awaiting attribute selection
   const [pendingBag, setPendingBag] = useState(null); // .medbag path awaiting password
-  const [bagManifest, setBagManifest] = useState(null); // { manifest, choice, paths } 三态选择框
+  const [bagFileForRetry, setBagFileForRetry] = useState(null); // 密码错误后重试的同一文件路径
+  const [bagClearSignal, setBagClearSignal] = useState(0); // 递增以清空密码输入框
+  const [bagManifestMeta, setBagManifestMeta] = useState(null); // { manifest, fileName } —— 待导入时附带展示
   const fileInputRef = useRef(null);
   const pendingManifestRef = useRef(null); // { manifest, fileName } —— 等 importPaths 完成后应用
 
@@ -120,6 +122,7 @@ export default function Library() {
           const applyRes = await api.applyManifest({
             manifest: pending.manifest,
             nameToMediaId,
+            excludeTagPaths: pending.excludeTagPaths || [],
           });
           if (applyRes && applyRes.ok) {
             parts.push(`已同步 tag/属性（${applyRes.appliedTags} 个 tag，${applyRes.appliedAttrs} 条属性）`);
@@ -183,51 +186,41 @@ export default function Library() {
   };
 
   const runImportBag = async (password) => {
-    const bagPath = pendingBag;
+    const bagPath = pendingBag || bagFileForRetry;
     setPendingBag(null);
     if (!bagPath) return;
     setNotice('正在解密加密数据…');
     const res = await api.importBag({ bagPath, password });
     if (!res || !res.ok) {
-      setNotice('导入失败：' + ((res && res.error) || '未知错误'));
+      const err = (res && res.error) || '未知错误';
+      // 密码错误：重新弹出密码框，由 MedbagPasswordDialog 内的 clearSignal 清空输入
+      if (err.includes('密码错误') || err.includes('解密') || err.includes('损坏')) {
+        setBagFileForRetry(bagPath);
+        setBagClearSignal((n) => n + 1);
+        setNotice('密码错误，请重新输入：');
+      } else {
+        setBagFileForRetry(null);
+        setNotice('导入失败：' + err);
+      }
       return;
     }
+    // 成功 → 清掉重试状态
+    setBagFileForRetry(null);
     const paths = res.paths || [];
     if (paths.length === 0) {
       const reasons = (res.skipped || []).map((s) => s.reason);
       setNotice('没有可导入的文件' + (reasons.length ? '：' + [...new Set(reasons)].join('；') : ''));
       return;
     }
-    // 如果包里含 manifest（tag/属性元数据），先弹三态选择框，再走标准导入。
+    // 如果包里含 manifest（tag/属性元数据），暂存起来——
+    // 真正是否同步，由用户在 ImportAttrsDialog 里勾选决定。
     if (res.manifest && Array.isArray(res.manifest.files) && res.manifest.files.length > 0) {
-      setBagManifest({
-        manifest: res.manifest,
-        paths,
-        fileName: bagPath.split(/[\\/]/).pop(),
-        fileCount: paths.length,
-      });
-      return;
+      setBagManifestMeta({ manifest: res.manifest, fileName: bagPath.split(/[\\/]/).pop() });
+    } else {
+      setBagManifestMeta(null);
     }
-    // 与普通导入完全一致：弹「预览 + 填写属性」对话框，确认后再走 importPaths（含相似去重）。
     setNotice(`已解密 ${paths.length} 个文件，请确认属性后入库`);
     setPendingImport(paths);
-  };
-
-  // 用户在三态框里做了选择后：把 paths 放进 pendingImport，并把 manifest 暂存供 importPaths 完成后应用。
-  const onManifestChoice = async (choice) => {
-    const bag = bagManifest;
-    setBagManifest(null);
-    if (!bag) return;
-    if (choice === 'cancel') {
-      setNotice('已取消导入加密数据');
-      return;
-    }
-    if (choice === 'sync') {
-      // 暂存，等 importPaths 完成后按 name->id 应用 manifest。
-      pendingManifestRef.current = { manifest: bag.manifest, fileName: bag.fileName };
-    }
-    setNotice(`已解密 ${bag.paths.length} 个文件，请确认属性后入库`);
-    setPendingImport(bag.paths);
   };
 
   const onDrop = (e) => {
@@ -335,7 +328,23 @@ export default function Library() {
         <button className="ghost" onClick={() => setShowSlideSettings(true)} disabled={media.length === 0}>
           ▶ 幻灯片
         </button>
-        <button className="ghost" onClick={() => setShowExport(true)} disabled={media.length === 0}>
+        <button
+          className="ghost"
+          disabled={media.length === 0}
+          onClick={async () => {
+            // 预取：将要被导出的媒体实际带的 tags（不是库里全部 tags）
+            const ids = selectedIds.length > 0
+              ? selectedIds
+              : media.map((m) => m.id);
+            try {
+              const res = await api.getTagsForMediaSet(ids);
+              setExportScopeTags((res && res.ok && res.tags) || []);
+            } catch {
+              setExportScopeTags([]);
+            }
+            setShowExport(true);
+          }}
+        >
           ⬇ 导出
         </button>
         <button className="ghost" onClick={() => setShowSettings(true)}>⚙ 设置</button>
@@ -525,13 +534,14 @@ export default function Library() {
         <ExportDialog
           selectedCount={selectedIds.length}
           filteredCount={media.length}
+          allTags={exportScopeTags}
           onClose={() => setShowExport(false)}
-          onChoose={async (scope, mode, password, includeMeta) => {
+          onChoose={async (scope, mode, password, includeMeta, excludeTagIds) => {
             setShowExport(false);
             const targetDir = await api.chooseExportDir();
             if (!targetDir) return;
             setNotice('正在导出…');
-            const res = await exportMedia(targetDir, mode, password, scope, includeMeta);
+            const res = await exportMedia(targetDir, mode, password, scope, includeMeta, excludeTagIds);
             if (!res || !res.ok) {
               setNotice('导出失败：' + ((res && res.error) || '未知错误'));
               return;
@@ -544,19 +554,15 @@ export default function Library() {
         />
       )}
 
-      {pendingBag && (
+      {(pendingBag || bagFileForRetry) && (
         <MedbagPasswordDialog
-          fileName={pendingBag.split(/[\\/]/).pop()}
+          fileName={(pendingBag || bagFileForRetry).split(/[\\/]/).pop()}
+          clearSignal={bagClearSignal}
           onSubmit={runImportBag}
-          onCancel={() => setPendingBag(null)}
-        />
-      )}
-
-      {bagManifest && (
-        <ManifestChoiceDialog
-          fileName={bagManifest.fileName}
-          fileCount={bagManifest.fileCount}
-          onChoice={onManifestChoice}
+          onCancel={() => {
+            setPendingBag(null);
+            setBagFileForRetry(null);
+          }}
         />
       )}
 
@@ -566,10 +572,26 @@ export default function Library() {
           values={attrs}
           defaults={attrDefaults}
           onCreate={createAttrValue}
-          onCancel={() => setPendingImport(null)}
-          onConfirm={async (selected, makeGroup) => {
-            const paths = pendingImport;
+          manifestMeta={bagManifestMeta}
+          onCancel={() => {
+            setBagManifestMeta(null);
             setPendingImport(null);
+          }}
+          onConfirm={async (selected, makeGroup, syncManifest, excludedTagPathsFromDialog) => {
+            const paths = pendingImport;
+            const meta = bagManifestMeta;
+            setPendingImport(null);
+            setBagManifestMeta(null);
+            // 用户在预览对话框里勾选了「同步 tag 与属性」→ 暂存供 importPaths 完成后应用
+            if (syncManifest && meta) {
+              pendingManifestRef.current = {
+                manifest: meta.manifest,
+                fileName: meta.fileName,
+                excludeTagPaths: Array.isArray(excludedTagPathsFromDialog) ? excludedTagPathsFromDialog : [],
+              };
+            } else {
+              pendingManifestRef.current = null;
+            }
             await importPaths(paths, selected, makeGroup);
           }}
         />

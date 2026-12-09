@@ -259,9 +259,10 @@ export const useStore = create((set, get) => ({
   // scope = 'selected' 导出选中媒体；'filter' 导出符合当前筛选条件的全部媒体。
   // mode = 'folder' | 'zip' | 'encrypted'；encrypted 时需 password。
   // includeMeta = true 时在 zip / medbag 内附 manifest.json（tag + 属性元数据）。
-  exportMedia: async (targetDir, mode, password, scope = 'selected', includeMeta = false) => {
+  // excludeTagIds = number[] 从 manifest 里剔除的 tag id（路径中任意一段命中即剔除）。
+  exportMedia: async (targetDir, mode, password, scope = 'selected', includeMeta = false, excludeTagIds = null) => {
     const s = get();
-    const payload = { targetDir, includeMeta };
+    const payload = { targetDir, includeMeta, excludeTagIds };
     payload.asZip = mode === 'zip';
     payload.asEncrypted = mode === 'encrypted';
     if (mode === 'encrypted') payload.password = password;
